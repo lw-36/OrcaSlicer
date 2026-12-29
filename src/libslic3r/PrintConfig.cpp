@@ -1725,6 +1725,14 @@ void PrintConfigDef::init_common_params()
     def->cli = ConfigOptionDef::nocli;
     def->set_default_value(new ConfigOptionBool(false));
 
+    def = this->add("binary_gcode", coBool);
+    def->label = L("Binary G-code");
+    def->tooltip = L("Export and send G-code in Prusa's binary format (.bgcode), which makes smaller files that upload "
+                     "faster. Enable this only if the printer's firmware can read binary G-code.\n\n"
+                     "Post-processing scripts still get the G-code as plain text.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
     def = this->add("printer_agent", coString);
     def->label = L("Printer Agent");
     def->tooltip = L("Select the network agent implementation for printer communication.");

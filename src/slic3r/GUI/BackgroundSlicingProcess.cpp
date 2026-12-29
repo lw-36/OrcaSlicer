@@ -53,11 +53,13 @@
 #include <boost/filesystem/operations.hpp>
 #include <boost/log/trivial.hpp>
 #include <boost/nowide/cstdio.hpp>
+#include <boost/system/error_code.hpp>
 #include "I18N.hpp"
 // #include "RemovableDriveManager.hpp"
 
 #include "libslic3r_version.h"
 #include "slic3r/GUI/Plater.hpp"
+#include "libslic3r/GCode/BinaryGCode.hpp"
 #include "libslic3r/GCode/GCodeProcessor.hpp"
 #include "libslic3r/GCode/GCodeStatistics.hpp"
 #include "libslic3r/PresetBundle.hpp"
@@ -873,24 +875,41 @@ void BackgroundSlicingProcess::finalize_gcode()
     // so neither touches the original file the G-code viewer keeps memory-mapped.
     bool post_processed = run_post_process_scripts(output_path, true, "File", export_path, m_fff_print->full_print_config());
 
-    auto remove_post_processed_temp_file = [post_processed, &output_path]() {
-        if (post_processed)
+    std::vector<std::string> temp_files;
+    if (post_processed)
+        temp_files.push_back(output_path);
+    auto remove_temp_files = [&temp_files]() {
+        for (const std::string& temp_file : temp_files)
             try {
-                boost::filesystem::remove(output_path);
+                boost::filesystem::remove(temp_file);
             } catch (const std::exception& ex) {
-                BOOST_LOG_TRIVIAL(error) << "Failed to remove temp file " << output_path << ": " << ex.what();
+                BOOST_LOG_TRIVIAL(error) << "Failed to remove temp file " << temp_file << ": " << ex.what();
             }
     };
     m_print->set_status(99, _utf8(L("Successfully executed post-processing script")));
+
+    // The extension chosen for the file, or given to it by a script, decides its format. The G-code stays plain
+    // text up to here because the G-code viewer and the scripts read it.
+    if (is_binary_gcode_file(export_path)) {
+        try {
+            const std::string binary_path = m_temp_output_path + ".bgcode";
+            export_binary_gcode(output_path, binary_path, m_fff_print->full_print_config());
+            temp_files.push_back(binary_path);
+            output_path = binary_path;
+        } catch (...) {
+            remove_temp_files();
+            throw;
+        }
+    }
 
     // FIXME localize the messages
     std::string error_message;
     int copy_ret_val = CopyFileResult::SUCCESS;
     try {
         copy_ret_val = copy_file(output_path, export_path, error_message, m_export_path_on_removable_media);
-        remove_post_processed_temp_file();
+        remove_temp_files();
     } catch (...) {
-        remove_post_processed_temp_file();
+        remove_temp_files();
         throw Slic3r::ExportError(_u8L("Unknown error occurred during exporting G-code."));
     }
     switch (copy_ret_val) {
@@ -1021,6 +1040,15 @@ void BackgroundSlicingProcess::prepare_upload()
                                              m_fff_print->full_print_config());
                 if (post_process)
                     m_upload_job.upload_data.upload_path = output_name_str;
+            }
+            if (is_binary_gcode_file(m_upload_job.upload_data.upload_path.string())) {
+                const std::string gcode_path = source_path.string();
+                ScopeGuard        remove_gcode([&gcode_path]() {
+                    boost::system::error_code ec;
+                    boost::filesystem::remove(gcode_path, ec);
+                });
+                source_path += ".bgcode";
+                export_binary_gcode(gcode_path, source_path.string(), m_fff_print->full_print_config());
             }
         }
     } else {

@@ -7,6 +7,7 @@
 #include "PrintBase.hpp"
 #include <utility>
 #include <string>
+#include <string_view>
 #include <mutex>
 #include <vector>
 #include "libslic3r.h"
@@ -436,6 +437,7 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
         "process_notes",
         "printer_notes",
         "use_3mf",
+        "binary_gcode",
         // Spiral vase post-processing (global print settings).
         "spiral_mode_smooth",
         "spiral_mode_max_xy_smoothing",
@@ -5843,7 +5845,15 @@ std::string Print::output_filename(const std::string &filename_base) const
     }
     config.set_key_value("filament_name", new ConfigOptionString(filament_name));
 
-    return this->PrintBase::output_filename(m_config.filename_format.value, ".gcode", filename_base, &config);
+    const bool  binary = m_config.binary_gcode.value && !this->is_BBL_printer();
+    std::string name   = this->PrintBase::output_filename(m_config.filename_format.value, binary ? ".bgcode" : ".gcode", filename_base, &config);
+    // The format usually spells out ".gcode", and the export writes binary G-code only to a .bgcode file.
+    if (binary && !is_binary_gcode_file(name)) {
+        if (is_gcode_file(name))
+            name.resize(name.size() - std::string_view(".gcode").size());
+        name += ".bgcode";
+    }
+    return name;
 }
 
 std::string Print::get_model_name() const

@@ -261,6 +261,8 @@ set(lisbslic3r_sources
     GCode/AdaptivePAProcessor.hpp
     GCode/AvoidCrossingPerimeters.cpp
     GCode/AvoidCrossingPerimeters.hpp
+    GCode/BinaryGCode.cpp
+    GCode/BinaryGCode.hpp
     GCode/BeltBackTransform.cpp
     GCode/BeltBackTransform.hpp
     GCode/MachineFrameTransform.cpp
@@ -857,6 +859,7 @@ target_link_libraries(libslic3r
         draco::draco
         glu-libtess
         JPEG::JPEG
+        libbgcode
         libslic3r_cgal
         mcut
         noise::noise

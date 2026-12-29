@@ -125,12 +125,12 @@ namespace {
 // project_export's format for a path given without one, from its extension.
 std::string format_of(const std::string& path)
 {
-    static const std::pair<const char*, const char*> formats[]{{".gcode.3mf", "sliced_3mf"}, {".gcode", "gcode"}, {".3mf", "3mf"},
+    static const std::pair<const char*, const char*> formats[]{{".gcode.3mf", "sliced_3mf"}, {".gcode", "gcode"}, {".bgcode", "gcode"}, {".3mf", "3mf"},
                                                                {".stl", "stl"},           {".drc", "drc"},     {".obj", "toolpaths_obj"}};
     for (const auto& [ext, format] : formats)
         if (boost::algorithm::iends_with(path, ext))
             return format;
-    throw ToolFailure("Give format (gcode, sliced_3mf, 3mf, stl, drc or toolpaths_obj), or a path ending in .gcode, .gcode.3mf, "
+    throw ToolFailure("Give format (gcode, sliced_3mf, 3mf, stl, drc or toolpaths_obj), or a path ending in .gcode, .bgcode, .gcode.3mf, "
                       ".3mf, .stl, .drc or .obj");
 }
 
@@ -481,7 +481,7 @@ void register_project_tools(CommandCatalog& catalog)
         "(Draco): the objects as one file, or with `per_object` each in a file of its own, named after it, into the folder "
         "path names; every object of every plate, or those objects names. `toolpaths_obj`: the toolpaths the Preview shows, "
         "as an OBJ, refused while it shows none (slice the plate and show the Preview first). Without format, the path's "
-        "extension (.gcode, .gcode.3mf, .3mf, .stl, .drc, .obj) says which. Called with exactly the arguments of one of the "
+        "extension (.gcode, .bgcode for binary G-code, .gcode.3mf, .3mf, .stl, .drc, .obj) says which. Called with exactly the arguments of one of the "
         "File > Export menu items (format alone, `sliced_3mf` with plates \"all\", stl or drc with `per_object`, `publish` alone "
         "for the Publish Settings dialog), it asks for the file or folder in the dialog that item opens (`blocked_by_dialog`). "
         "`publish` with a path writes into it instead of asking, and `publish` as an object writes the file from the settings "

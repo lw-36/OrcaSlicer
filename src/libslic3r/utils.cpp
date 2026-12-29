@@ -1310,6 +1310,11 @@ bool is_gcode_file(const std::string &path)
 	return boost::iends_with(path, ".gcode"); // || boost::iends_with(path, ".g");
 }
 
+bool is_binary_gcode_file(const std::string &path)
+{
+	return boost::iends_with(path, ".bgcode");
+}
+
 //BBS: add json support
 bool is_json_file(const std::string& path)
 {

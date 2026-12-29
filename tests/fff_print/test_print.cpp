@@ -710,6 +710,40 @@ TEST_CASE("Print: {first_object_name} is not replaced by the saved-project file 
     CHECK(resolved_output_name(model, "{first_object_name}", "SavedProject") == "WidgetPart.gcode");
 }
 
+TEST_CASE("The binary G-code option names the output .bgcode", "[Print]")
+{
+    // The name the format resolves to, and the one binary G-code is exported under.
+    const auto [format, expected] = GENERATE(table<std::string, std::string>({
+        { "part", "part.bgcode" },
+        { "part.gcode", "part.bgcode" },
+        { "part.GCODE", "part.bgcode" },
+        { "part.bgcode", "part.bgcode" },
+        { "part_0.2mm", "part_0.2mm.bgcode" },
+    }));
+    CAPTURE(format);
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({ { "filename_format", format }, { "binary_gcode", 1 } });
+
+    Model model;
+    add_named_cube(model, "part");
+    Print print;
+    print.apply(model, config);
+    CHECK(print.output_filename() == expected);
+}
+
+TEST_CASE("Bambu Lab printers get plain G-code whatever the binary G-code option says", "[Print]")
+{
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({ { "filename_format", "part.gcode" }, { "binary_gcode", 1 } });
+
+    Model model;
+    add_named_cube(model, "part");
+    Print print;
+    print.set_machine(Machine::from_bambu_flag(true));
+    print.apply(model, config);
+    CHECK(print.output_filename() == "part.gcode");
+}
+
 TEST_CASE("{printing_filament_types} lists the filament types really printed", "[Print]")
 {
     // Two filaments of different types. The start G-code uses the placeholder too: it has to

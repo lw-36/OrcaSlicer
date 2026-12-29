@@ -146,6 +146,7 @@
 #include "libslic3r/BuildVolume.hpp"
 #include "libslic3r/ExPolygon.hpp"
 #include "libslic3r/Exception.hpp"
+#include "libslic3r/GCode/BinaryGCode.hpp"
 #include "libslic3r/GCode/GCodeProcessor.hpp"
 #include "libslic3r/GCode/GCodeStatistics.hpp"
 #include "libslic3r/GCode/ToolOrdering.hpp"
@@ -7351,6 +7352,14 @@ int CLI::run(int argc, char **argv)
                                             record_exit_reson(outfile_dir, CLI_EXPORT_STATISTICS_ERROR, index + 1, cli_errors[CLI_EXPORT_STATISTICS_ERROR], sliced_info);
                                             flush_and_exit(CLI_EXPORT_STATISTICS_ERROR);
                                         }
+                                    }
+                                    if (print_fff->config().binary_gcode.value && !print_fff->is_BBL_printer() && !outfile_dir.empty()) {
+                                        const std::string gcode_file = outfile;
+                                        outfile = fs::path(gcode_file).replace_extension(".bgcode").string();
+                                        export_binary_gcode(gcode_file, outfile, print_fff->full_print_config());
+                                        // A 3MF exported later packs the plain text G-code. export_to_3mf is not set yet when --slice comes first.
+                                        if (std::find(m_actions.begin(), m_actions.end(), "export_3mf") == m_actions.end())
+                                            boost::nowide::remove(gcode_file.c_str());
                                     }
 
 

@@ -101,3 +101,11 @@ set_tests_properties(cli_prime_tower_offset_bed PROPERTIES
     LABELS "CLI;RequiresApp"
     SKIP_RETURN_CODE 77
     TIMEOUT 600)
+
+add_test(NAME cli_binary_gcode_3mf
+    COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/test_cli_binary_gcode_3mf.sh $<TARGET_FILE:OrcaSlicer> ${ORCA_CLI_TEST_PYTHON}
+        ${CMAKE_SOURCE_DIR}/resources/profiles)
+set_tests_properties(cli_binary_gcode_3mf PROPERTIES
+    LABELS "CLI;RequiresApp"
+    SKIP_RETURN_CODE 77
+    TIMEOUT 900)
