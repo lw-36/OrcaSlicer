@@ -135,6 +135,18 @@ std::string PrintHost::get_print_host_webui(DynamicPrintConfig* config)
     return webui_url;
 }
 
+std::string PrintHost::get_print_host_webui_apikey(const DynamicPrintConfig& config)
+{
+    // The pages of these cloud services log in on their own. Prusa Connect's login is on another origin,
+    // whose CORS policy rejects requests that carry the key's header.
+    const auto* host_type = config.option<ConfigOptionEnum<PrintHostType>>("host_type");
+    if (host_type != nullptr && (host_type->value == htSimplyPrint || host_type->value == htPrusaConnect))
+        return {};
+
+    const auto* apikey = config.option<ConfigOptionString>("printhost_apikey");
+    return apikey != nullptr ? apikey->value : std::string();
+}
+
 namespace {
 
 // Moonraker (Klipper's API server) reports a raised exception as { "error": { "code", "message", "traceback" } }

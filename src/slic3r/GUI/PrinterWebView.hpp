@@ -72,6 +72,8 @@ private:
     long m_zoomFactor;
     wxString m_apikey;
     bool m_apikey_sent;
+    // True while m_browser has the user script that adds m_apikey to the page's requests.
+    bool m_apikey_script{false};
     // Last url passed to load_url(), reloaded after reset_browser().
     wxString m_url;
     wxString m_url_deferred;

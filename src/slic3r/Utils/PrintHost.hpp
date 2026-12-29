@@ -89,6 +89,8 @@ public:
 
     static PrintHost* get_print_host(DynamicPrintConfig *config);
     static std::string get_print_host_webui(DynamicPrintConfig *config);
+    // The API key to add to the requests of the host's web page, empty when the page must not get it.
+    static std::string get_print_host_webui_apikey(const DynamicPrintConfig &config);
     // Reads the "err" field of a JSON reply, 0 when absent. Returns -1 when the body is not valid JSON.
     static int get_err_code_from_body(const std::string &body);
 

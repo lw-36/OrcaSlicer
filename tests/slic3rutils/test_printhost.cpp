@@ -634,3 +634,20 @@ TEST_CASE("A print host is tested only with an address and a test of its kind", 
     const TestPrintHost untestable;
     CHECK(code(&untestable, "192.168.1.20") == "host_cannot_be_tested");
 }
+
+TEST_CASE("Only web pages that take the API key are given it", "[PrintHost][Regression]")
+{
+    DynamicPrintConfig config;
+    config.set_key_value("printhost_apikey", new ConfigOptionString("secret"));
+
+    SECTION("a printer's own page gets the key") {
+        const auto host_type = GENERATE(htPrusaLink, htOctoPrint, htMoonraker);
+        config.set_key_value("host_type", new ConfigOptionEnum<PrintHostType>(host_type));
+        CHECK(PrintHost::get_print_host_webui_apikey(config) == "secret");
+    }
+    SECTION("a cloud service with its own login does not") {
+        const auto host_type = GENERATE(htPrusaConnect, htSimplyPrint);
+        config.set_key_value("host_type", new ConfigOptionEnum<PrintHostType>(host_type));
+        CHECK(PrintHost::get_print_host_webui_apikey(config).empty());
+    }
+}

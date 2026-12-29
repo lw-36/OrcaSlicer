@@ -249,6 +249,7 @@ PrinterWebView::~PrinterWebView()
 void PrinterWebView::create_browser()
 {
     m_browser = WebView::CreateWebView(this, "");
+    m_apikey_script = false;
     add_page_strings(m_browser);
     add_zoom_shortcuts(m_browser);
 
@@ -301,11 +302,15 @@ void PrinterWebView::load_url(wxString& url, wxString apikey)
     if (m_url_loaded && url == m_url && apikey == m_apikey && host_type == m_host_type)
         return;
 
+    const bool stale_apikey_script = m_apikey_script && apikey != m_apikey;
     m_url = url;
     m_apikey = apikey;
     m_host_type = host_type;
     // WebView2 drops the zoom the user set on the page when it navigates.
     save_zoom();
+    // The script outlives navigation and would send the previous printer's key to the new page.
+    if (stale_apikey_script)
+        reset_browser();
     m_apikey_sent = false;
     m_url_loaded = false;
     m_handler = create_printer_webview_handler(*this);
@@ -461,6 +466,7 @@ void PrinterWebView::SendAPIKey()
     add_zoom_shortcuts(m_browser);
 
     m_browser->AddUserScript(script);
+    m_apikey_script = true;
     m_browser->Reload();
 }
 
