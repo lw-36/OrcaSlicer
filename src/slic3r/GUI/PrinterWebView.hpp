@@ -56,6 +56,8 @@ public:
     // Keeps the page's current zoom in the app config, to apply to the pages loaded later.
     void save_zoom();
     void update_mode();
+    // See PrinterWebViewHandler::sync_printer_tools(). Loads the page first, hidden, when the tab was not opened yet.
+    bool sync_printer_tools();
 
     bool Show(bool show = true) override;
 
@@ -81,6 +83,8 @@ private:
     PrintHostType m_host_type{htOctoPrint};
     // True once the page for m_url has finished loading in m_browser.
     bool m_url_loaded{false};
+    // True while the page for m_url loads for sync_printer_tools(), without the tab being shown.
+    bool m_loading_hidden{false};
     std::unique_ptr<PrinterWebViewHandler> m_handler;
     bool m_reset_on_show{false};
     bool m_agent_view{false};

@@ -280,6 +280,7 @@ void PrinterWebView::reset_browser()
     // OnLoaded may have cleared m_url_deferred already, so requeue the last url for Show().
     m_apikey_sent  = false;
     m_url_loaded   = false;
+    m_loading_hidden = false;
     m_url_deferred = m_url;
     m_agent_loading = false;
     m_agent_attempted = false;
@@ -299,7 +300,7 @@ void PrinterWebView::load_url(wxString& url, wxString apikey)
 //    this->Raise();
     const PrintHostType host_type = active_host_type();
     // Selecting the tab requests the same page again; navigating would reload it and drop its state.
-    if (m_url_loaded && url == m_url && apikey == m_apikey && host_type == m_host_type)
+    if ((m_url_loaded || m_loading_hidden) && url == m_url && apikey == m_apikey && host_type == m_host_type)
         return;
 
     const bool stale_apikey_script = m_apikey_script && apikey != m_apikey;
@@ -313,7 +314,8 @@ void PrinterWebView::load_url(wxString& url, wxString apikey)
         reset_browser();
     m_apikey_sent = false;
     m_url_loaded = false;
-    m_handler = create_printer_webview_handler(*this);
+    m_loading_hidden = false;
+    m_handler = create_printer_webview_handler(*this, url);
 
     // Orca: IsShownOnScreen(), not IsShown(): the idle prebuild builds this view inside the hidden
     // Device tab, and a new panel counts as shown, so the page and its camera stream would start
@@ -409,6 +411,20 @@ void PrinterWebView::step_zoom(int step)
 void PrinterWebView::update_mode()
 {
     m_browser->EnableAccessToDevTools(wxGetApp().app_config->get_bool("developer_mode"));
+}
+
+bool PrinterWebView::sync_printer_tools()
+{
+    if (m_handler == nullptr || !m_handler->sync_printer_tools(m_url_loaded))
+        return false;
+    if (!m_url_loaded) {
+        // As the first Show() does. m_url_deferred stays until the page has loaded, so Show() still loads it if this fails.
+        if (std::exchange(m_reset_on_show, false))
+            reset_browser();
+        m_loading_hidden = true;
+        m_browser->LoadURL(m_url);
+    }
+    return true;
 }
 
 /**
@@ -520,6 +536,7 @@ void PrinterWebView::OnLoaded(wxWebViewEvent& evt)
     }
     //ORCA: url loaded successfully, safe to clear
     m_url_deferred.clear();
+    m_loading_hidden = false;
     // WebView2 also reports in-page route changes as loads, and the zoom set here lasts across navigations.
     if (!std::exchange(m_url_loaded, true)) {
         if (const double zoom = string_to_double_decimal_point(wxGetApp().app_config->get(ZOOM_KEY)); zoom > 0.)

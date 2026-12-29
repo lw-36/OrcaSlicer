@@ -1,11 +1,16 @@
 #include "PrinterWebViewHandler.hpp"
 
 #include "Http.hpp"
+#include "GUI.hpp"
 #include "I18N.hpp"
+#include "NotificationManager.hpp"
+#include "Plater.hpp"
 #include "PrinterWebView.hpp"
+#include "format.hpp"
 #include "slic3r/GUI/GUI_App.hpp"
 #include "slic3r/GUI/Widgets/WebView.hpp"
 #include "slic3r/Utils/PrintHost.hpp"
+#include "slic3r/Utils/PrusaConnectSync.hpp"
 #include "libslic3r/Preset.hpp"
 
 #include <memory>
@@ -15,11 +20,14 @@
 #include <nlohmann/json.hpp>
 #include <atomic>
 #include <boost/filesystem/path.hpp>
+#include <boost/log/trivial.hpp>
 #include <string>
 #include <thread>
 #include <utility>
+#include <vector>
 #include <wx/filedlg.h>
 #include <wx/string.h>
+#include <wx/timer.h>
 #include <wx/webview.h>
 #include <wx/utils.h>
 #include <wx/buffer.h>
@@ -42,6 +50,11 @@ void PrinterWebViewHandler::on_loaded(wxWebViewEvent &evt)
 
 void PrinterWebViewHandler::on_script_message(wxWebViewEvent &evt)
 {
+}
+
+bool PrinterWebViewHandler::sync_printer_tools(bool /*page_loaded*/)
+{
+    return false;
 }
 
 PrinterWebView& PrinterWebViewHandler::owner() const
@@ -312,10 +325,165 @@ private:
     std::thread       upload_thread;
 };
 
+// Reads the nozzles and filaments of the CORE One INDX printers from Prusa Connect. The page's script asks for them with
+// the login the page keeps for its own requests, sent only to the host the page sends it to. The login stays in the page.
+class PrusaConnectWebViewHandler final : public PrinterWebViewHandler {
+public:
+    explicit PrusaConnectWebViewHandler(PrinterWebView& owner) : PrinterWebViewHandler(owner)
+    {
+        m_timeout.Bind(wxEVT_TIMER, [this](wxTimerEvent&) { fail("timeout"); });
+    }
+
+    bool sync_printer_tools(bool page_loaded) override
+    {
+        if (browser() == nullptr)
+            return false;
+
+        m_request_id = "orca_connect_sync_" + std::to_string(++m_request_count);
+        m_timeout.StartOnce(30000);
+        if (page_loaded)
+            run_script(false);
+        else
+            wxGetApp().plater()->get_notification_manager()->push_notification(_u8L("Loading Prusa Connect..."));
+        return true;
+    }
+
+    // Signing in goes through pages of other sites, so each page that loads while an answer is awaited is tried.
+    void on_loaded(wxWebViewEvent&) override
+    {
+        if (!m_request_id.empty())
+            run_script(true);
+    }
+
+    void on_script_message(wxWebViewEvent& evt) override
+    {
+        const json root = json::parse(into_u8(evt.GetString()), nullptr, false);
+        if (m_request_id.empty() || !root.is_object() || json_string(root, "id") != m_request_id)
+            return;
+        if (const std::string error = json_string(root, "error"); !error.empty()) {
+            fail(error);
+            return;
+        }
+        finish();
+        std::vector<PrusaConnectPrinter> printers = parse_prusa_connect_printers(root.value("printers", json::array()));
+        // Not on the stack of the web view's callback.
+        wxGetApp().CallAfter([printers = std::move(printers)]() {
+            if (Plater* plater = wxGetApp().plater(); plater != nullptr && !wxGetApp().is_closing())
+                plater->sidebar().apply_prusa_connect_tools(printers);
+        });
+    }
+
+private:
+    void run_script(bool more_pages_may_load)
+    {
+        wxString script = wxString::FromUTF8(SYNC_SCRIPT);
+        script.Replace("%REQUEST_ID%", from_u8(m_request_id));
+        // The completion may come after this handler is gone, or after another request.
+        WebView::RunScriptAsync(browser(), script,
+            [this, alive = std::weak_ptr<bool>(m_alive), id = m_request_id, more_pages_may_load](bool ok, const std::string& result) {
+                if ((ok && result == "started") || alive.expired() || id != m_request_id)
+                    return;
+                // A page that is left while the script starts, or one of another site: the next page or the timeout decides.
+                if (!more_pages_may_load)
+                    fail(ok && result == "other_page" ? "login" : result);
+            });
+    }
+
+    void finish()
+    {
+        m_request_id.clear();
+        m_timeout.Stop();
+    }
+
+    void fail(const std::string& error)
+    {
+        finish();
+        BOOST_LOG_TRIVIAL(warning) << "Prusa Connect sync failed: " << error;
+        const wxString text = error == "login" || error == "timeout" ?
+                                  _L("Prusa Connect did not answer. Open the Device tab, log in there if asked, then try again.") :
+                                  format_wxstr(_L("The printer's nozzles and filaments could not be read from Prusa Connect: %1%"), error);
+        wxGetApp().CallAfter([text]() { show_error(nullptr, text); });
+    }
+
+    static constexpr const char* SYNC_SCRIPT = R"JS(
+(function () {
+    if (location.origin !== 'https://connect.prusa3d.com')
+        return 'other_page';
+    // Changes of the page's route count as loads too.
+    if (window.orcaConnectSync === '%REQUEST_ID%')
+        return 'started';
+    if (!window.wx || !window.wx.postMessage)
+        return 'no message handler';
+    window.orcaConnectSync = '%REQUEST_ID%';
+
+    const answer = result => window.wx.postMessage(JSON.stringify({ id: '%REQUEST_ID%', ...result }));
+    const is_indx = printer => printer && [printer.model, printer.legacy_printer_model]
+        .some(model => typeof model === 'string' && /^COREONE_?INDX/.test(model));
+    const read_tool = tool => {
+        const features = (tool && tool.features) || {};
+        const loaded = tool && tool.material_package_instance;
+        const material = (loaded && loaded.package && loaded.package.material) || {};
+        return {
+            nozzle_diameter: features.nozzle_diameter,
+            hardened: features.nozzle_hardened,
+            high_flow: features.nozzle_high_flow,
+            material: material.type || material.abbreviation,
+            brand: material.brand && material.brand.name,
+            colour: material.primary_color && material.primary_color.color_rgba
+        };
+    };
+    const read_printer = printer => {
+        const tools = [];
+        Object.entries(printer.tools || {}).forEach(([id, tool]) => {
+            if (/^\d{1,2}$/.test(id))
+                tools[Number(id)] = read_tool(tool);
+        });
+        return { name: printer.name, tools: Array.from(tools, tool => tool || null) };
+    };
+
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), 20000);
+    const request = async () => {
+        // A page that has just loaded may still be renewing its login: wait for a token that was not refused yet.
+        let refused = null;
+        for (let i = 0; i < 20; ++i) {
+            const token = localStorage.getItem('auth.access_token');
+            if (token && token !== refused) {
+                const response = await fetch('https://connect-api.prusa3d.com/printer/slicer/v1/printers', {
+                    headers: { Accept: 'application/json', Authorization: 'Bearer ' + token }, signal: abort.signal
+                });
+                if (response.ok) {
+                    const body = await response.json();
+                    return { printers: (Array.isArray(body.printers) ? body.printers : []).filter(is_indx).map(read_printer) };
+                }
+                if (response.status !== 401)
+                    return { error: 'HTTP ' + response.status };
+                refused = token;
+            }
+            await new Promise(resolve => setTimeout(resolve, 500));
+        }
+        return { error: 'login' };
+    };
+    request().catch(e => ({ error: abort.signal.aborted ? 'timeout' : String(e) })).then(answer).finally(() => clearTimeout(timer));
+    return 'started';
+})()
+)JS";
+
+    std::string           m_request_id; // empty when no answer is awaited
+    int                   m_request_count{0};
+    wxTimer               m_timeout;
+    std::shared_ptr<bool> m_alive{std::make_shared<bool>(true)};
+};
+
 } // namespace
 
-std::unique_ptr<PrinterWebViewHandler> create_printer_webview_handler(PrinterWebView& owner)
+std::unique_ptr<PrinterWebViewHandler> create_printer_webview_handler(PrinterWebView& owner, const wxString& url)
 {
+    // By the page, not the preset's host type: a preset without a host shows the page of the last used device.
+    // That device has no scheme, which gives http; the service redirects to https.
+    if (url.StartsWith("https://connect.prusa3d.com") || url.StartsWith("http://connect.prusa3d.com"))
+        return std::make_unique<PrusaConnectWebViewHandler>(owner);
+
     auto     cfg = get_active_printer_config();
     if(cfg == nullptr) return nullptr;
     

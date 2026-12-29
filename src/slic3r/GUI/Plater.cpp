@@ -10,6 +10,7 @@
 #include <boost/assert/source_location.hpp>
 #include <boost/optional/optional.hpp>
 #include <cmath>
+#include <tuple>
 #include <boost/algorithm/string/join.hpp>
 #include <cassert>
 #include <cctype>
@@ -309,12 +310,14 @@
 #include "nlohmann/json.hpp"
 
 #include "PhysicalPrinterDialog.hpp"
+#include "SingleChoiceDialog.hpp"
 #include "PrintHostDialogs.hpp"
 #include "PlateSettingsDialog.hpp"
 #include "DailyTips.hpp"
 #include "CreatePresetsDialog.hpp"
 #include "FileArchiveDialog.hpp"
 #include "../Utils/Http.hpp"
+#include "../Utils/PrusaConnectSync.hpp"
 #include "../Utils/OrcaCloudServiceAgent.hpp"
 #include "StepMeshDialog.hpp"
 #include "GeometryImportDialog.hpp"
@@ -2847,6 +2850,15 @@ void Sidebar::update_sync_ams_btn_enable(wxUpdateUIEvent &e)
      }
  }
 
+// The CORE One INDX has no printer agent; its nozzles and filaments are read through the Prusa Connect page.
+static bool syncs_from_prusa_connect()
+{
+    PresetBundle* bundle = wxGetApp().preset_bundle;
+    if (bundle == nullptr || bundle->use_bbl_network() || wxGetApp().app_config->get_bool("use_printer_agents"))
+        return false;
+    return boost::starts_with(bundle->printers.get_edited_preset().config.opt_string("printer_model"), "Prusa CORE One INDX");
+}
+
 Sidebar::Sidebar(Plater *parent)
     : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxSize(39 * wxGetApp().em_unit(), -1)), p(new priv(parent))
 {
@@ -3442,6 +3454,14 @@ Sidebar::Sidebar(Plater *parent)
                                                  wxBU_EXACTFIT | wxNO_BORDER, false, 16); // ORCA match icon size with other icons as 16x16
     ams_btn->SetToolTip(_L("Synchronize filament list from AMS"));
     ams_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent &e) {
+        if (syncs_from_prusa_connect()) {
+            // As the Device tab does when it opens: a preset without a host takes the page of the last used device.
+            wxGetApp().mainframe->refresh_printer_url();
+            PrinterWebView* view = PrinterWebView::ensure();
+            if (view == nullptr || !view->sync_printer_tools())
+                show_error(this, _L("This printer is not connected to Prusa Connect. Choose PrusaConnect in the printer's connection settings, then try again."));
+            return;
+        }
         sync_ams_list();
     });
 
@@ -3885,6 +3905,9 @@ void Sidebar::remove_unused_filament_combos(const size_t current_extruder_count)
 
 void Sidebar::update_all_preset_comboboxes(bool update_filament_combos)
 {
+    p->m_bpButton_ams_filament->SetToolTip(syncs_from_prusa_connect() ? _L("Synchronize nozzles and filaments from Prusa Connect") :
+                                                                       _L("Synchronize filament list from AMS"));
+
     PresetBundle &preset_bundle = *wxGetApp().preset_bundle;
     const auto print_tech = preset_bundle.printers.get_edited_preset().printer_technology();
 
@@ -3913,7 +3936,8 @@ void Sidebar::update_all_preset_comboboxes(bool update_filament_combos)
         if (agent && agent->get_filament_sync_mode() != FilamentSyncMode::none)
             p->m_bpButton_ams_filament->Show();
         else
-            p->m_bpButton_ams_filament->Hide();
+            p->m_bpButton_ams_filament->Show(syncs_from_prusa_connect());
+        p->m_panel_filament_title->Layout();
 
         // Orca: with "Support 3MF as gcode" (use_3mf) the local export is a .gcode.3mf bundle, so when no
         // printer host/IP is configured the default action is "Export plate sliced file" (mirrors the
@@ -6676,6 +6700,109 @@ void Sidebar::update_lane_feeds_from_printer()
         p->plater->get_notification_manager()->push_notification(
             // TRN "Toolhead each lane feeds" is a printer setting, %1% its new value, like "1,1,2,3,4".
             into_u8(format_wxstr(_L("Toolhead each lane feeds was read from the printer: %1%"), from_u8(wanted))));
+}
+
+void Sidebar::apply_prusa_connect_tools(const std::vector<PrusaConnectPrinter> &printers)
+{
+    // The preset may have changed while the page was asked.
+    if (!syncs_from_prusa_connect())
+        return;
+    const wxString title       = _L("Synchronize from Prusa Connect");
+    PresetBundle  &bundle      = *wxGetApp().preset_bundle;
+    Tab           *printer_tab = wxGetApp().get_tab(Preset::TYPE_PRINTER);
+    DynamicPrintConfig config  = bundle.printers.get_edited_preset().config;
+    std::vector<double> &diameters   = config.option<ConfigOptionFloats>("nozzle_diameter", true)->values;
+    const size_t         tools_count = diameters.size();
+
+    std::vector<const PrusaConnectPrinter *> matching;
+    for (const PrusaConnectPrinter &printer : printers)
+        if (printer.tools.size() == tools_count)
+            matching.push_back(&printer);
+    if (matching.empty()) {
+        show_error(this, printers.empty() ? _L("Prusa Connect lists no CORE One INDX printer.") :
+                                            _L("The CORE One INDX in Prusa Connect has another number of tools than the selected printer preset."));
+        return;
+    }
+    const PrusaConnectPrinter *printer = matching.front();
+    if (matching.size() > 1) {
+        wxArrayString names;
+        for (const PrusaConnectPrinter *candidate : matching)
+            names.Add(from_u8(candidate->name));
+        SingleChoiceDialog dlg(_L("Printer:"), title, names, 0, this);
+        const int choice = dlg.GetSingleChoiceIndex(); // shows the dialog; -1 when cancelled
+        if (choice < 0 || size_t(choice) >= matching.size())
+            return;
+        printer = matching[choice];
+    }
+
+    auto diameter_text = [](double diameter) { return from_u8(float_to_string_decimal_point(diameter)); };
+    std::vector<std::string> presets(tools_count);
+    wxString summary = from_u8(printer->name) + "\n";
+    bool     nozzles_changed = false, other_nozzle = false, standard_flow = false;
+    for (size_t i = 0; i < tools_count; ++i) {
+        const PrusaConnectTool &tool = printer->tools[i];
+        if (tool.nozzle_diameter > 0. && std::abs(tool.nozzle_diameter - diameters[i]) > EPSILON) {
+            diameters[i]    = tool.nozzle_diameter;
+            nozzles_changed = true;
+        }
+        other_nozzle |= std::abs(diameters[i] - 0.4) > EPSILON;
+        standard_flow |= !tool.high_flow;
+
+        wxString filament = _L("empty, the filament stays as it is");
+        if (!tool.material.empty()) {
+            if (i < p->combos_filament.size() && i < bundle.filament_presets.size())
+                presets[i] = match_prusa_connect_filament(bundle.filaments, tool, bundle.filament_presets[i]);
+            const Preset *preset = presets[i].empty() ? nullptr : bundle.filaments.find_preset(presets[i]);
+            // TRN %1% is a filament type, like PETG
+            filament = preset == nullptr ? format_wxstr(_L("%1%, no matching filament preset or slot"), tool.material) :
+                                           from_u8(preset->label(false));
+        }
+        // TRN %1% is the tool's number, %2% the nozzle diameter, %3% the filament
+        summary += "\n" + format_wxstr(_L("Tool %1%: %2% mm nozzle, %3%"), i + 1, diameter_text(diameters[i]), filament);
+    }
+    if (other_nozzle)
+        summary += "\n\n" + _L("The process presets of this printer are made for 0.4 mm nozzles. Check the line width and layer height for other sizes.");
+    if (standard_flow)
+        summary += "\n\n" + _L("Some nozzles are not high-flow, but the printer preset is made for high-flow nozzles only.");
+    summary += "\n\n" + _L("Use these nozzles and filaments?");
+    MessageDialog dlg(this, summary, title, wxOK | wxCANCEL | wxICON_QUESTION);
+    if (dlg.ShowModal() != wxID_OK)
+        return;
+
+    if (nozzles_changed && printer_tab != nullptr) {
+        std::vector<double> &min_heights = config.option<ConfigOptionFloats>("min_layer_height", true)->values;
+        std::vector<double> &max_heights = config.option<ConfigOptionFloats>("max_layer_height", true)->values;
+        const std::vector<double> &before = bundle.printers.get_edited_preset().config.option<ConfigOptionFloats>("nozzle_diameter")->values;
+        for (size_t i = 0; i < tools_count && i < min_heights.size() && i < max_heights.size(); ++i)
+            if (std::abs(before[i] - diameters[i]) > EPSILON)
+                std::tie(min_heights[i], max_heights[i]) = prusa_layer_height_limits(diameters[i]);
+        printer_tab->load_config(config);
+        // What depends on the nozzles follows, as after an edit by hand.
+        printer_tab->on_value_change("nozzle_diameter", diameters.front());
+    }
+
+    for (size_t i = 0; i < tools_count; ++i) {
+        if (presets[i].empty() || i >= p->combos_filament.size())
+            continue;
+        const std::string old_colour = bundle.project_config.opt_string("filament_colour", (unsigned int) i);
+        if (bundle.filament_presets[i] != presets[i]) {
+            Ops::AssignFilamentArgs args;
+            args.filament_slot = int(i) + 1;
+            args.preset        = presets[i];
+            if (const Ops::Outcome<std::string> assigned = Ops::assign_filament_preset(args); !assigned) {
+                show_error(this, assigned.refusal().translated());
+                continue;
+            }
+        }
+        // Without a reported colour the slot keeps its own, which a new preset may have replaced.
+        const std::string &colour = printer->tools[i].colour.empty() ? old_colour : printer->tools[i].colour;
+        if (!colour.empty() && bundle.project_config.opt_string("filament_colour", (unsigned int) i) != colour) {
+            p->combos_filament[i]->sync_colour_config({colour}, false);
+            if (wxGetApp().app_config->get("auto_calculate_flush") != "disabled")
+                auto_calc_flushing_volumes(int(i));
+        }
+    }
+    obj_list()->update_filament_colors();
 }
 
 Sidebar::AmsSyncApplied Sidebar::apply_ams_sync(bool direct_sync, std::map<int, AMSMapInfo> sync_maps, bool every_slot_changed,

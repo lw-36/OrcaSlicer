@@ -67,6 +67,8 @@ class TextInput;
 
 namespace Slic3r {
 
+struct PrusaConnectPrinter;
+
 struct PlateData;
 typedef std::vector<PlateData*> PlateDataPtrs;
 struct PublishedMaterialEntry;
@@ -256,6 +258,9 @@ public:
     // with its choice (Ops::apply_ams_sync()). Returns why it did not sync, after the warning it showed the person, or
     // none where it synced or the person cancelled.
     std::optional<Ops::Refusal> sync_ams_list(bool is_from_big_sync_btn = false);
+    // Shows the tools of the printer (of the one the person picks of several) and, once confirmed, takes their nozzle
+    // diameters into the printer preset and their filaments into the filament slots. An empty tool's slot stays as it is.
+    void apply_prusa_connect_tools(const std::vector<PrusaConnectPrinter> &printers);
     // What apply_ams_sync() did.
     struct AmsSyncApplied
     {
