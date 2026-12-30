@@ -53,6 +53,9 @@ TEST_CASE("Filament cooling and pressure settings follow the selected nozzle var
         {"pressure_advance", "0.04", "0.02"},
         {"fan_min_speed", "15", "10"},
         {"fan_max_speed", "15", "60"},
+        {"fan_cooling_layer_time", "60", "35"},
+        {"slow_down_layer_time", "8", "19"},
+        {"overhang_fan_speed", "100", "70"},
         {"additional_cooling_fan_speed", "70", "0"},
         {"filament_minimal_purge_on_wipe_tower", "0", "15"},
         {"filament_multitool_ramming", "0", "1"},
@@ -94,6 +97,89 @@ TEST_CASE("Filament cooling and pressure settings follow the selected nozzle var
             REQUIRE(*filament.option(setting.key) == *expected.option(setting.key));
         }
     }
+}
+
+TEST_CASE("A nozzle takes the filament column for its flow type and size", "[Config][FilamentVariants]")
+{
+    const std::string std_flow  = "Direct Drive Standard";
+    const std::string high_flow = "Direct Drive High Flow";
+    auto find = [](const std::string &variant, double nozzle, const std::vector<std::string> &variants, const std::vector<double> &sizes) {
+        return find_filament_column(variant, nozzle, -1, variants, sizes, {});
+    };
+
+    // the same variant and size, wherever it is
+    CHECK(find(high_flow, 0.6, {high_flow, std_flow, high_flow}, {0., 0.6, 0.6}) == 2);
+    // the same variant for any size before the same size with another flow
+    CHECK(find(std_flow, 0.6, {high_flow, std_flow}, {0.6, 0.}) == 1);
+    // the same size with another flow before the same variant for another size
+    CHECK(find(high_flow, 0.25, {high_flow, std_flow}, {0.4, 0.25}) == 1);
+    // but not from another extruder type
+    CHECK(find(high_flow, 0.25, {high_flow, "Bowden Standard"}, {0.4, 0.25}) == 0);
+    // the next smaller size, else the next larger
+    CHECK(find(high_flow, 0.8, {high_flow, high_flow, high_flow}, {0.4, 0.6, 1.0}) == 1);
+    CHECK(find(high_flow, 0.3, {high_flow, high_flow, high_flow}, {0.8, 0.6, 0.4}) == 2);
+    // nothing fits: the first column
+    CHECK(find("Bowden Standard", 0.4, {high_flow, high_flow}, {0.6, 0.8}) == 0);
+    // no sizes, or an unknown nozzle: the first column of the variant
+    CHECK(find(std_flow, 0.6, {high_flow, std_flow, std_flow}, {}) == 1);
+    CHECK(find(std_flow, 0.6, {high_flow, std_flow, std_flow}, {0., 0., 0.}) == 1);
+    CHECK(find(high_flow, 0., {std_flow, high_flow, high_flow}, {0.4, 0.4, 0.6}) == 1);
+    // only the filament's own columns
+    CHECK(find_filament_column(high_flow, 0.6, 2, {high_flow, high_flow, high_flow}, {0.6, 0.4, 0.8}, {1, 2, 2}) == 1);
+}
+
+TEST_CASE("Each filament prints with the values for the nozzle size of its extruder", "[Config][FilamentVariants]")
+{
+    DynamicPrintConfig printer;
+    printer.option<ConfigOptionEnumsGeneric>("extruder_type", true)->values      = {etDirectDrive, etDirectDrive};
+    printer.option<ConfigOptionEnumsGeneric>("nozzle_volume_type", true)->values = {nvtHighFlow, nvtHighFlow};
+    printer.option<ConfigOptionStrings>("extruder_variant_list", true)->values   = {"Direct Drive High Flow", "Direct Drive High Flow"};
+    printer.option<ConfigOptionFloats>("nozzle_diameter", true)->values          = {0.4, 0.6};
+    // Filament 1 has values per size, filament 2 one set for all. Filament 1 prints on extruder 2.
+    printer.option<ConfigOptionInts>("filament_map", true)->values = {2, 1};
+
+    DynamicPrintConfig config;
+    config.option<ConfigOptionStrings>("filament_extruder_variant", true)->values = {"Direct Drive High Flow", "Direct Drive High Flow", "Direct Drive High Flow"};
+    config.option<ConfigOptionFloats>("filament_extruder_diameter", true)->values = {0.4, 0.6, 0.};
+    config.option<ConfigOptionInts>("filament_self_index", true)->values          = {1, 1, 2};
+    config.set_deserialize_strict("pressure_advance", "0.036,0.021,0.05");
+    config.set_deserialize_strict("filament_max_volumetric_speed", "17,24,12");
+    config.set_deserialize_strict("nozzle_temperature", "215,230,240");
+    config.option<ConfigOptionInts>("filament_map", true)->values = {2, 1};
+
+    std::vector<std::vector<NozzleVolumeType>> nozzle_types;
+    const int count = printer.get_extruder_nozzle_volume_count(2, nozzle_types);
+    config.update_values_to_printer_extruders_for_multiple_filaments(printer, 2, count, filament_options_with_variant, "filament_self_index", "filament_extruder_variant");
+
+    CHECK(config.opt_serialize("pressure_advance") == "0.021,0.05");
+    CHECK(config.opt_serialize("filament_max_volumetric_speed") == "24,12");
+    CHECK(config.opt_serialize("nozzle_temperature") == "230,240");
+}
+
+TEST_CASE("Columns for nozzle sizes are added, removed and laid out like another filament's", "[Config][FilamentVariants]")
+{
+    DynamicPrintConfig filament;
+    filament.option<ConfigOptionStrings>("filament_extruder_variant", true)->values = {"Direct Drive Standard", "Direct Drive High Flow"};
+    filament.set_deserialize_strict("nozzle_temperature", "200,210");
+    CHECK_FALSE(filament.has_filament_column_diameters());
+
+    filament.select_filament_columns({0, 1, 1});
+    filament.option<ConfigOptionFloats>("filament_extruder_diameter")->values.back() = 0.6;
+    CHECK(filament.has_filament_column_diameters());
+    CHECK(filament.option<ConfigOptionStrings>("filament_extruder_variant")->values.back() == "Direct Drive High Flow");
+    filament.set_deserialize_strict("nozzle_temperature", "200,210,225");
+
+    DynamicPrintConfig layout;
+    layout.option<ConfigOptionStrings>("filament_extruder_variant", true)->values = {"Direct Drive High Flow", "Direct Drive High Flow"};
+    layout.option<ConfigOptionFloats>("filament_extruder_diameter", true)->values = {0.6, 0.4};
+    DynamicPrintConfig adopted = filament;
+    adopted.adopt_filament_columns(layout);
+    CHECK(adopted.opt_serialize("nozzle_temperature") == "225,210");
+    CHECK(adopted.filament_column_diameters() == std::vector<double>{0.6, 0.4});
+
+    filament.select_filament_columns({0, 1});
+    CHECK(filament.opt_serialize("nozzle_temperature") == "200,210");
+    CHECK_FALSE(filament.has_filament_column_diameters());
 }
 
 TEST_CASE("apply_override fills nil entries from the 0-based default index", "[Config]")

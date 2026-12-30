@@ -7,6 +7,7 @@
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/BeltTransform.hpp"
 #include "libslic3r/FilamentMixer.hpp"
+#include "libslic3r/FilamentNozzleSizes.hpp"
 #include "libslic3r/Utils.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/PublishSettings.hpp"
@@ -109,6 +110,7 @@
 #include "MultiChoiceDialog.hpp"
 #include "MsgDialog.hpp"
 #include "Notebook.hpp"
+#include "SingleChoiceDialog.hpp"
 
 #include "Widgets/ComboBox.hpp"
 #include "Widgets/Label.hpp"
@@ -132,6 +134,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <numeric>
 #include <unordered_set>
 #include "slic3r/GUI/GUI_Utils.hpp"
 
@@ -153,9 +156,8 @@ int mode_to_selection(ConfigOptionMode mode)
            0;
 }
 
-// The label the Filament tab's variant switch shows for one variant string
-// ("Direct Drive High Flow" -> "Direct Drive HF").
-wxString filament_variant_label(const std::string& variant)
+// The extruder type and the nozzle flow type a variant string names ("Direct Drive High Flow").
+std::pair<std::string, std::string> split_filament_variant(const std::string& variant)
 {
     std::string drive, nozzle;
 
@@ -188,7 +190,16 @@ wxString filament_variant_label(const std::string& variant)
             nozzle = "";
         }
     }
-    return wxString::Format("%s %s", _L(drive), short_nozzle_volume_name(nozzle));
+    return {drive, nozzle};
+}
+
+// The label the Filament tab's variant switch shows for one variant string
+// ("Direct Drive High Flow" -> "Direct Drive HF", or "HF" without the extruder type).
+wxString filament_variant_label(const std::string& variant, bool with_drive = true)
+{
+    const auto [drive, nozzle] = split_filament_variant(variant);
+    const wxString flow        = short_nozzle_volume_name(nozzle);
+    return with_drive ? wxString::Format("%s %s", _L(drive), flow) : flow;
 }
 }
 
@@ -425,6 +436,8 @@ void Tab::create_variant_switch()
             evt.Skip();
             const int selection = evt.GetInt();
             switch_excluder(selection);
+            if (m_remove_nozzle_size)
+                m_remove_nozzle_size->Enable(can_remove_nozzle_size());
             reload_config();
             update_changed_ui();
             toggle_options();
@@ -443,6 +456,21 @@ void Tab::create_variant_switch()
         wxBoxSizer *top_sizer = new wxBoxSizer(wxHORIZONTAL);
         top_sizer->Add(icon,            0, wxALIGN_CENTER_VERTICAL);
         top_sizer->Add(m_variant_combo, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(2));
+        if (!is_publish_host()) {
+            auto *filament_tab = static_cast<TabFilament *>(this);
+            add_scaled_button(this, &m_add_nozzle_size, "add_filament");
+            add_scaled_button(this, &m_remove_nozzle_size, "delete_filament");
+            m_add_nozzle_size->SetToolTip(_L("Add separate values for one nozzle size. They start as a copy of the values shown."));
+            m_remove_nozzle_size->SetToolTip(_L("Remove the values of the selected nozzle size"));
+            m_add_nozzle_size->Bind(wxEVT_BUTTON, [filament_tab](wxCommandEvent &) { filament_tab->add_nozzle_size(); });
+            m_remove_nozzle_size->Bind(wxEVT_BUTTON, [filament_tab](wxCommandEvent &) { filament_tab->remove_nozzle_size(); });
+            top_sizer->Add(m_add_nozzle_size, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(6));
+            add_scaled_button(this, &m_combine_nozzle_sizes, "add_copies");
+            m_combine_nozzle_sizes->SetToolTip(_L("Combine presets of this filament for different nozzle sizes into one preset"));
+            m_combine_nozzle_sizes->Bind(wxEVT_BUTTON, [filament_tab](wxCommandEvent &) { filament_tab->combine_nozzle_sizes(); });
+            top_sizer->Add(m_remove_nozzle_size, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(2));
+            top_sizer->Add(m_combine_nozzle_sizes, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(2));
+        }
         top_sizer->AddStretchSpacer(1);
         top_sizer->Add(m_extruder_sync_box, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, m_em_unit);
 
@@ -450,6 +478,12 @@ void Tab::create_variant_switch()
         m_variant_sizer->Add(top_sizer, 0, wxEXPAND | wxLEFT, m_em_unit);
 
         m_main_sizer->Add(m_variant_sizer, 0, wxEXPAND | wxTOP, m_em_unit);
+    }
+
+    if (m_variant_sizer && !is_publish_host()) {
+        m_variant_legend = new Label(this, Label::Body_11);
+        m_main_sizer->Add(m_variant_legend, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, m_em_unit);
+        m_main_sizer->Hide(m_variant_legend);
     }
 }
 
@@ -1551,7 +1585,7 @@ void Tab::update_all_extruder_options_status()
 
     auto dirty_options = m_presets->current_dirty_options(true);
     auto nonsys_options = m_presets->current_different_from_parent_options(true);
-    if (m_type == Preset::TYPE_PRINTER)
+    if (m_type == Preset::TYPE_PRINTER || m_type == Preset::TYPE_FILAMENT)
         update_custom_dirty(dirty_options, nonsys_options);
     auto filter_extruder_options = [](const std::vector<std::string>& options) {
         std::vector<std::string> filtered_options;
@@ -3204,6 +3238,10 @@ void Tab::cache_config_diff(const std::vector<std::string>& selected_options, co
     const DynamicPrintConfig& source = config ? *config : m_presets->get_edited_preset().config;
     m_cache_options = selected_options;
     m_cache_config.apply_only(source, selected_options);
+    // Values of a filament's columns travel with the nozzle sizes the columns are for (apply_config_from_cache).
+    if (m_type == Preset::TYPE_FILAMENT && source.has_filament_column_diameters() &&
+        std::any_of(selected_options.begin(), selected_options.end(), [](const std::string& key) { return key.find('#') != std::string::npos; }))
+        m_cache_config.apply_only(source, {"filament_extruder_variant", "filament_extruder_diameter"});
     // Bed files from printer asset packs travel with their packs' manifest entries, so the target can
     // name packs that are not installed here (apply_config_from_cache).
     m_cache_printer_plugins.reset();
@@ -3225,6 +3263,17 @@ void Tab::apply_config_from_cache()
 
     if (!m_cache_config.empty()) {
         DynamicPrintConfig& edited = m_presets->get_edited_preset().config;
+        if (m_type == Preset::TYPE_FILAMENT) {
+            if (m_cache_config.has("filament_extruder_diameter"))
+                edited.adopt_filament_columns(m_cache_config);
+            // The values of a column the target does not have cannot move to it.
+            const size_t columns = edited.filament_column_diameters().size();
+            m_cache_options.erase(std::remove_if(m_cache_options.begin(), m_cache_options.end(), [columns](const std::string& opt) {
+                const size_t pos = opt.find('#');
+                return pos != std::string::npos && filament_options_with_variant.count(opt.substr(0, pos)) > 0 &&
+                       size_t(std::atoi(opt.c_str() + pos + 1)) >= std::max<size_t>(columns, 1);
+            }), m_cache_options.end());
+        }
         edited.apply_only(m_cache_config, m_cache_options);
         // Name the packs the transferred bed files come from, so the notices and the saved manifest match.
         if (m_cache_printer_plugins)
@@ -5507,12 +5556,12 @@ void TabFilament::build()
         line = { L("Min fan speed threshold"), L("The part cooling fan will run at the minimum fan speed when the estimated layer time is longer than the threshold value. When the layer time is shorter than the threshold, the fan speed will be interpolated between the minimum and maximum fan speed according to layer printing time.") };
         line.label_path = "material_cooling#material-part-cooling-fan";
         line.append_option(optgroup->get_option("fan_min_speed", 0));
-        line.append_option(optgroup->get_option("fan_cooling_layer_time"));
+        line.append_option(optgroup->get_option("fan_cooling_layer_time", 0));
         optgroup->append_line(line);
         line = { L("Max fan speed threshold"), L("The part cooling fan will run at maximum speed when the estimated layer time is shorter than the threshold value.") };
         line.label_path = "material_cooling#material-part-cooling-fan";
         line.append_option(optgroup->get_option("fan_max_speed", 0));
-        line.append_option(optgroup->get_option("slow_down_layer_time"));
+        line.append_option(optgroup->get_option("slow_down_layer_time", 0));
         optgroup->append_line(line);
         optgroup->append_single_option_line("reduce_fan_stop_start_freq", "material_cooling#keep-fan-always-on");
         optgroup->append_single_option_line("slow_down_for_layer_cooling", "material_cooling#slow-printing-down-for-better-layer-cooling");
@@ -5521,7 +5570,7 @@ void TabFilament::build()
 
         optgroup->append_single_option_line("enable_overhang_bridge_fan", "material_cooling#force-cooling-for-overhangs-and-bridges");
         optgroup->append_single_option_line("overhang_fan_threshold", "material_cooling#overhang-cooling-activation-threshold");
-        optgroup->append_single_option_line("overhang_fan_speed", "material_cooling#overhangs-and-external-bridges-fan-speed");
+        optgroup->append_single_option_line("overhang_fan_speed", "material_cooling#overhangs-and-external-bridges-fan-speed", 0);
         optgroup->append_single_option_line("internal_bridge_fan_speed", "material_cooling#internal-bridges-fan-speed"); // ORCA: Add support for separate internal bridge fan speed control
         optgroup->append_single_option_line("support_material_interface_fan_speed", "material_cooling#support-interface-fan-speed");
         optgroup->append_single_option_line("ironing_fan_speed", "material_cooling#ironing-fan-speed"); // ORCA: Add support for ironing fan speed control
@@ -5531,18 +5580,18 @@ void TabFilament::build()
 
         optgroup = page->new_optgroup(L("Exhaust fan"),L"param_cooling_exhaust");
 
-        optgroup->append_single_option_line("activate_air_filtration", "material_cooling#activate-air-filtration");
+        optgroup->append_single_option_line("activate_air_filtration", "material_cooling#activate-air-filtration", 0);
 
         line = {L("During print"), ""};
-        line.append_option(optgroup->get_option("activate_air_filtration_during_print"));
-        line.append_option(optgroup->get_option("during_print_exhaust_fan_speed"));
+        line.append_option(optgroup->get_option("activate_air_filtration_during_print", 0));
+        line.append_option(optgroup->get_option("during_print_exhaust_fan_speed", 0));
         line.label_path = "material_cooling#during-print";
         optgroup->append_line(line);
 
 
         line = {L("Complete print"), ""};
-        line.append_option(optgroup->get_option("activate_air_filtration_on_completion"));
-        line.append_option(optgroup->get_option("complete_print_exhaust_fan_speed"));
+        line.append_option(optgroup->get_option("activate_air_filtration_on_completion", 0));
+        line.append_option(optgroup->get_option("complete_print_exhaust_fan_speed", 0));
         line.label_path = "material_cooling#complete-print";
         optgroup->append_line(line);
         //BBS
@@ -5715,6 +5764,205 @@ unsigned int TabFilament::selected_variant_index() const
     return m_variant_combo ? std::max(0, m_variant_combo->GetSelection()) : 0;
 }
 
+void TabFilament::update_custom_dirty(std::vector<std::string> &dirty_options, std::vector<std::string> &nonsys_options)
+{
+    if (!m_config->has_filament_column_diameters())
+        return;
+    drop_unchanged_added_entries(dirty_options, *m_config, &m_presets->get_selected_preset());
+    drop_unchanged_added_entries(nonsys_options, *m_config, m_presets->get_selected_preset_parent());
+}
+
+bool TabFilament::offers_nozzle_sizes() const
+{
+    if (m_config->has_filament_column_diameters())
+        return true;
+    // Bambu's filament presets are made for one nozzle size each.
+    return m_preset_bundle->get_printer_extruder_count() >= 2 && !m_preset_bundle->is_bbl_vendor();
+}
+
+bool TabFilament::can_remove_nozzle_size() const
+{
+    const auto  *variants = m_config->option<ConfigOptionStrings>("filament_extruder_variant");
+    const size_t column   = selected_variant_index();
+    return variants != nullptr && column < variants->size() && m_config->has_filament_column_diameters() &&
+           std::count(variants->values.begin(), variants->values.end(), variants->values[column]) > 1;
+}
+
+void TabFilament::add_nozzle_size()
+{
+    const auto  *variants = m_config->option<ConfigOptionStrings>("filament_extruder_variant");
+    const size_t column   = selected_variant_index();
+    if (variants == nullptr || column >= variants->size())
+        return;
+
+    // The sizes the selected variant has no values for.
+    const std::vector<double> present = m_config->filament_column_diameters();
+    auto is_present = [&](double size) {
+        for (size_t i = 0; i < present.size(); ++i)
+            if (variants->values[i] == variants->values[column] && std::abs(present[i] - size) < EPSILON)
+                return true;
+        return false;
+    };
+    std::vector<double> nozzles;
+    if (const auto *diameters = m_preset_bundle->printers.get_edited_preset().config.option<ConfigOptionFloats>("nozzle_diameter"))
+        nozzles = diameters->values;
+    std::vector<double> sizes = {0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.8, 1.0};
+    sizes.insert(sizes.end(), nozzles.begin(), nozzles.end());
+    std::sort(sizes.begin(), sizes.end());
+    sizes.erase(std::unique(sizes.begin(), sizes.end(), [](double a, double b) { return std::abs(a - b) < EPSILON; }), sizes.end());
+    sizes.erase(std::remove_if(sizes.begin(), sizes.end(), [&](double size) { return size <= 0. || is_present(size); }), sizes.end());
+    if (sizes.empty())
+        return;
+
+    // Offer the printer's first nozzle of another size than extruder 1's, which the present values usually are for.
+    std::stable_partition(nozzles.begin(), nozzles.end(), [first = nozzles.empty() ? 0. : nozzles.front()](double size) { return std::abs(size - first) > EPSILON; });
+    int preselected = 0;
+    for (double nozzle : nozzles) {
+        const auto it = std::find_if(sizes.begin(), sizes.end(), [nozzle](double size) { return std::abs(size - nozzle) < EPSILON; });
+        if (it != sizes.end()) {
+            preselected = int(it - sizes.begin());
+            break;
+        }
+    }
+    wxArrayString choices;
+    for (double size : sizes)
+        choices.Add(format_wxstr(_L("%1% mm"), size));
+    SingleChoiceDialog dialog(_L("Nozzle size:"), _L("Add values for a nozzle size"), choices, preselected, parent());
+    const int          choice = dialog.GetSingleChoiceIndex();
+    if (choice < 0 || choice >= int(sizes.size()))
+        return;
+
+    std::vector<int> columns(present.size());
+    std::iota(columns.begin(), columns.end(), 0);
+    columns.push_back(int(column));
+    m_config->select_filament_columns(columns);
+    m_config->option<ConfigOptionFloats>("filament_extruder_diameter")->values.back() = sizes[choice];
+    on_columns_changed(int(columns.size()) - 1);
+}
+
+void TabFilament::remove_nozzle_size()
+{
+    if (!can_remove_nozzle_size())
+        return;
+    const int column = int(selected_variant_index());
+    MessageDialog dialog(parent(), _L("Do you want to remove the values of the selected nozzle size?"), _L("Remove nozzle size"),
+                         wxICON_QUESTION | wxYES_NO);
+    if (dialog.ShowModal() != wxID_YES)
+        return;
+
+    const std::string removed_variant = m_config->option<ConfigOptionStrings>("filament_extruder_variant")->values[column];
+    std::vector<int>  columns;
+    for (int i = 0; i < int(m_config->filament_column_diameters().size()); ++i)
+        if (i != column)
+            columns.push_back(i);
+    m_config->select_filament_columns(columns);
+    // The variant's last values are for every size again.
+    const std::vector<std::string> &variants = m_config->option<ConfigOptionStrings>("filament_extruder_variant")->values;
+    if (std::count(variants.begin(), variants.end(), removed_variant) == 1)
+        m_config->option<ConfigOptionFloats>("filament_extruder_diameter")
+            ->values[std::find(variants.begin(), variants.end(), removed_variant) - variants.begin()] = 0.;
+    on_columns_changed(std::min(column, int(columns.size()) - 1));
+}
+
+void TabFilament::combine_nozzle_sizes()
+{
+    const wxString    title    = _L("Combine nozzle sizes");
+    const Preset     &current  = m_presets->get_edited_preset();
+    const std::string filament = filament_name_without_nozzle(current.name);
+    const double      diameter = filament_preset_nozzle_diameter(current.name, current.compatible_printers_condition());
+
+    std::vector<std::string>       names;
+    std::vector<FilamentForNozzle> presets;
+    wxArrayString                  choices;
+    wxArrayInt                     selected;
+    for (const Preset &preset : m_presets->get_presets()) {
+        if (preset.is_default || !preset.is_visible || preset.name == current.name || filament_name_without_nozzle(preset.name) != filament)
+            continue;
+        const double size = filament_preset_nozzle_diameter(preset.name, preset.compatible_printers_condition());
+        if (size <= 0.)
+            continue;
+        selected.Add(int(names.size()));
+        names.push_back(preset.name);
+        presets.push_back({&preset.config, size});
+        // TRN %1% is a filament preset, %2% a nozzle diameter
+        choices.Add(format_wxstr(_L("%1% (%2% mm nozzle)"), preset.name, size));
+    }
+    if (names.empty()) {
+        MessageDialog(parent(),
+                      format_wxstr(_L("There is no other preset of \"%1%\" for a certain nozzle size.\n\nPresets belong together when their names differ "
+                                      "only in a nozzle size at the end, like \"PLA @Printer 0.4\" and \"PLA @Printer 0.6\"."), filament),
+                      title, wxICON_INFORMATION | wxOK).ShowModal();
+        return;
+    }
+    MultiChoiceDialog choice(parent(), format_wxstr(_L("Presets to combine with \"%1%\":"), current.name), title, choices);
+    choice.SetSelections(selected);
+    choice.SetSize(FromDIP(wxSize(480, 320)));
+    choice.CenterOnParent();
+    if (choice.ShowModal() != wxID_OK)
+        return;
+
+    std::vector<double> sizes = m_config->has_filament_column_diameters() ? m_config->filament_column_diameters() : std::vector<double>{diameter};
+    std::vector<std::string>       chosen_names;
+    std::vector<FilamentForNozzle> chosen;
+    for (int index : choice.GetSelections()) {
+        const double size = presets[index].nozzle_diameter;
+        if (std::any_of(sizes.begin(), sizes.end(), [size](double present) { return std::abs(present - size) < EPSILON; })) {
+            show_error(parent(), format_wxstr(_L("There is more than one set of values for %1% mm nozzles. Select one preset per nozzle size."), size));
+            return;
+        }
+        sizes.push_back(size);
+        chosen_names.push_back(names[index]);
+        chosen.push_back(presets[index]);
+    }
+    if (chosen.empty())
+        return;
+
+    DynamicPrintConfig             combined = *m_config;
+    const std::vector<std::string> kept     = combine_filaments_for_nozzles(combined, diameter, chosen);
+
+    // The name without a size; this preset's own when it is a combined one already.
+    std::string name = filament;
+    for (int i = 2; m_presets->find_preset(name) != nullptr && !(name == current.name && current.is_user()); ++i)
+        name = filament + " (" + std::to_string(i) + ")";
+
+    wxString message = format_wxstr(_L("The combined preset is saved as \"%1%\". Filament slots that use the selected presets switch to it. "
+                                       "The selected presets are kept."), name);
+    if (!kept.empty()) {
+        wxString settings;
+        for (const std::string &key : kept) {
+            const ConfigOptionDef *def = print_config_def.get(key);
+            const wxString line = "\n- " + (def == nullptr || def->label.empty() ? from_u8(key) : _(def->full_label.empty() ? def->label : def->full_label));
+            // The temperatures of the bed types share one label.
+            if (!(settings + "\n").Contains(line + "\n"))
+                settings += line;
+        }
+        message += "\n\n" + format_wxstr(_L("These settings differ, but have one value for all nozzle sizes. The value of \"%1%\" is used:%2%"),
+                                         current.name, settings);
+    }
+    if (MessageDialog(parent(), message, title, wxICON_QUESTION | wxOK | wxCANCEL).ShowModal() != wxID_OK)
+        return;
+
+    m_config->apply(combined);
+    on_columns_changed(0);
+    // Saving moves the list the chosen configs are in, so only the names are used from here on.
+    if (!save_preset(name))
+        return;
+    for (const std::string &chosen_name : chosen_names)
+        wxGetApp().sidebar().update_presets_from_to(Preset::TYPE_FILAMENT, chosen_name, name);
+    // A slot may now take other values, those for its tool's nozzle.
+    wxGetApp().plater()->on_config_change(m_preset_bundle->full_config());
+}
+
+void TabFilament::on_columns_changed(int selected)
+{
+    update_dirty();
+    update_extruder_variants();
+    // Selecting reloads the fields for the column.
+    m_variant_combo->SetSelection(selected);
+    update_variant_sizer_visibility();
+    update();
+}
+
 void TabFilament::toggle_options()
 {
     const unsigned int variant_index = selected_variant_index();
@@ -5729,7 +5977,8 @@ void TabFilament::toggle_options()
 
     if (m_active_page->title() == L("Cooling")) {
         bool has_enable_overhang_bridge_fan = m_config->opt_bool("enable_overhang_bridge_fan", 0);
-        for (auto el : {"overhang_fan_speed", "overhang_fan_threshold", "internal_bridge_fan_speed"}) // ORCA: Add support for separate internal bridge fan speed control
+        toggle_option("overhang_fan_speed", has_enable_overhang_bridge_fan, 256 + variant_index, _L("Enable cooling for overhangs and bridges to edit this setting."));
+        for (auto el : {"overhang_fan_threshold", "internal_bridge_fan_speed"}) // ORCA: Add support for separate internal bridge fan speed control
             toggle_option(el, has_enable_overhang_bridge_fan, -1, _L("Enable cooling for overhangs and bridges to edit this setting."));
 
         // Orca: toggle dont slow down for external perimeters if
@@ -5765,16 +6014,16 @@ void TabFilament::toggle_options()
 
         bool support_air_filtration = printer_cfg.opt_bool("support_air_filtration");
         for (auto el : {"activate_air_filtration", "during_print_exhaust_fan_speed", "complete_print_exhaust_fan_speed"})
-            toggle_line(el, support_air_filtration, -1, _L("The selected printer does not support air filtration."));
+            toggle_line(el, support_air_filtration, 256 + variant_index, _L("The selected printer does not support air filtration."));
 
         if (support_air_filtration) {
-            bool activate_air_filtration = m_config->opt_bool("activate_air_filtration", 0);
+            bool activate_air_filtration = m_config->opt_bool("activate_air_filtration", variant_index);
             const wxString air_filtration_reason = _L("Activate air filtration to edit this setting.");
-            toggle_option("activate_air_filtration_during_print", activate_air_filtration, -1, air_filtration_reason);
-            toggle_option("during_print_exhaust_fan_speed", activate_air_filtration && m_config->opt_bool("activate_air_filtration_during_print", 0), -1,
+            toggle_option("activate_air_filtration_during_print", activate_air_filtration, 256 + variant_index, air_filtration_reason);
+            toggle_option("during_print_exhaust_fan_speed", activate_air_filtration && m_config->opt_bool("activate_air_filtration_during_print", variant_index), 256 + variant_index,
                 _L("Activate air filtration and enable it during printing to edit the exhaust fan speed."));
-            toggle_option("activate_air_filtration_on_completion", activate_air_filtration, -1, air_filtration_reason);
-            toggle_option("complete_print_exhaust_fan_speed", activate_air_filtration && m_config->opt_bool("activate_air_filtration_on_completion", 0), -1,
+            toggle_option("activate_air_filtration_on_completion", activate_air_filtration, 256 + variant_index, air_filtration_reason);
+            toggle_option("complete_print_exhaust_fan_speed", activate_air_filtration && m_config->opt_bool("activate_air_filtration_on_completion", variant_index), 256 + variant_index,
                 _L("Activate air filtration and enable it on completion to edit the exhaust fan speed."));
         }
     }
@@ -6868,7 +7117,22 @@ if (is_marlin_flavor)
         auto optgroup = page->new_optgroup(L("Basic information"), L"param_information", -1, true);
             optgroup->append_single_option_line("nozzle_diameter", "printer_extruder_basic_information#nozzle-diameter", extruder_idx);
             optgroup->append_single_option_line("nozzle_type", "printer_basic_information_accessory#nozzle-type", extruder_idx);
-            //optgroup->append_single_option_line("nozzle_volume_type", "", extruder_idx);
+            {
+                // The preset's flow type of the extruder, shown as a checkbox. The option itself is internal, so the
+                // row brings its own texts and mode.
+                Option high_flow      = optgroup->get_option("default_nozzle_volume_type", extruder_idx);
+                high_flow.opt.label   = L("High flow nozzle");
+                high_flow.opt.tooltip = L("The extruder has a high flow nozzle. Filament, process and printer settings with separate values for "
+                                          "Standard and High Flow nozzles use the High Flow ones.\n"
+                                          "Where the printer offers several flow types, choose the installed one in the sidebar.");
+                high_flow.opt.mode    = comAdvanced;
+                Line line   = optgroup->create_single_option_line(high_flow, "printer_extruder_basic_information");
+                line.widget = [this, optgroup_wk = ConfigOptionsGroupWkp(optgroup)](wxWindow* parent) {
+                    return create_high_flow_widget(parent, optgroup_wk);
+                };
+                line.set_label_colour(&m_default_text_clr);
+                optgroup->append_line(line);
+            }
 
             optgroup->append_single_option_line("nozzle_volume", "printer_extruder_basic_information#nozzle-volume", extruder_idx);
             optgroup->append_single_option_line("extruder_printable_height", "printer_extruder_basic_information#extruder-layer-height-limits", extruder_idx);
@@ -6884,6 +7148,15 @@ if (is_marlin_flavor)
             {
                 // The page edits the extruder selected on the variant switch.
                 const size_t extruder_idx = size_t(get_current_active_extruder());
+                if (boost::starts_with(opt_key, "default_nozzle_volume_type")) {
+                    const auto flow = NozzleVolumeType(m_config->opt_enum("default_nozzle_volume_type", (unsigned int) extruder_idx));
+                    // The project's flow type and the variant switches of all tabs follow the preset's.
+                    if (set_extruder_fixed_flow(*m_config, int(extruder_idx), flow))
+                        set_extruder_volume_type(int(extruder_idx), flow);
+                    update_dirty();
+                    update();
+                    return;
+                }
                 bool is_SEMM = m_config->opt_bool("single_extruder_multi_material");
                 bool independent_nozzles = m_preset_bundle && m_preset_bundle->is_bbl_vendor() && m_extruders_count > 1;
                 if (is_SEMM && m_extruders_count > 1 && !independent_nozzles && boost::starts_with(opt_key, "nozzle_diameter"))
@@ -7077,6 +7350,14 @@ void TabPrinter::on_preset_loaded()
             wxGetApp().plater()->sidebar().reset_fila_switch();
     }
 
+    // The flow types above are remembered per base preset, but presets of one base can differ in the flow type of an
+    // extruder that takes only one.
+    if (auto *flows = m_preset_bundle->project_config.option<ConfigOptionEnumsGeneric>("nozzle_volume_type"))
+        for (size_t idx = 0; idx < flows->values.size(); ++idx)
+            if (const auto fixed = get_extruder_fixed_flow(*m_config, int(idx));
+                fixed && (flows->values[idx] == int(nvtStandard) || flows->values[idx] == int(nvtHighFlow)))
+                flows->values[idx] = int(*fixed);
+
     // Purge mode selection is only meaningful for printers with multiple sub-nozzles per
     // extruder (prime saving) or fast-purge support; reset stale project values that the
     // current printer cannot honor and toggle the sidebar button accordingly.
@@ -7188,6 +7469,7 @@ void TabPrinter::clear_pages()
     m_reset_to_filament_color = nullptr;
     m_imex_modes_ctrl   = nullptr;
     m_lane_feeds_summary = nullptr;
+    m_high_flow_checkbox = nullptr;
 }
 
 std::vector<InputShaperType> input_shaper_types_for_flavor(GCodeFlavor flavor)
@@ -7511,6 +7793,13 @@ void TabPrinter::toggle_options()
         const int    variant_index = extruder_variant_index(int(extruder));
         bool have_retract_length = m_config->opt_float("retraction_length", variant_index) > 0;
         const wxString retraction_reason = _L("Set retraction length above zero or enable firmware retraction to use this setting.");
+
+        toggle_line("default_nozzle_volume_type", !is_BBL_printer, i, _L("This setting is unavailable for Bambu Lab printers."));
+        if (m_high_flow_checkbox) {
+            const auto fixed_flow = get_extruder_fixed_flow(*m_config, int(extruder));
+            m_high_flow_checkbox->SetValue(fixed_flow.value_or(get_actual_nozzle_volume_type(int(extruder))) == nvtHighFlow);
+            m_high_flow_checkbox->Enable(fixed_flow.has_value());
+        }
 
         const wxString extruder_geometry_reason = _L("The extruder printable area and height are fixed by the printer profile.");
         toggle_option("extruder_printable_area", false, i, extruder_geometry_reason);          // disable
@@ -9435,6 +9724,20 @@ void TabPrinter::update_lane_feeds_summary()
     m_lane_feeds_summary->GetParent()->Refresh();
 }
 
+wxSizer* TabPrinter::create_high_flow_widget(wxWindow* parent, std::weak_ptr<ConfigOptionsGroup> optgroup)
+{
+    // toggle_options() sets its value and state for the extruder the page shows.
+    m_high_flow_checkbox = new ::CheckBox(parent);
+    m_high_flow_checkbox->Bind(wxEVT_TOGGLEBUTTON, [this, optgroup](wxCommandEvent& event) {
+        event.Skip(); // the checkbox refreshes its bitmap
+        if (const auto group = optgroup.lock())
+            group->on_change_OG("default_nozzle_volume_type#0", int(event.IsChecked() ? nvtHighFlow : nvtStandard));
+    });
+    auto sizer = new wxBoxSizer(wxHORIZONTAL);
+    sizer->Add(m_high_flow_checkbox, 0, wxALIGN_CENTER_VERTICAL);
+    return sizer;
+}
+
 // Return a callback to create a TabPrinter widget to edit bed shape
 wxSizer* TabPrinter::create_bed_shape_widget(wxWindow* parent)
 {
@@ -9784,8 +10087,21 @@ std::vector<wxString> Tab::generate_extruder_options()
         if (!variants)
             return options;
 
-        for (auto &v : variants->values)
-            options.push_back(filament_variant_label(v));
+        const std::vector<double> sizes = m_config->has_filament_column_diameters() ? m_config->filament_column_diameters() : std::vector<double>();
+        // With the sizes, the tags leave out an extruder type that all of them share.
+        const bool with_drive = sizes.empty() || std::any_of(variants->values.begin(), variants->values.end(), [variants](const std::string &v) {
+            return split_filament_variant(v).first != split_filament_variant(variants->values.front()).first;
+        });
+        for (size_t i = 0; i < variants->values.size(); ++i) {
+            const wxString label = filament_variant_label(variants->values[i], with_drive);
+            if (sizes.empty())
+                options.push_back(label);
+            else if (sizes[i] > 0.)
+                options.push_back(wxString::Format("%s %s", label, format_wxstr("%1%", sizes[i])));
+            else
+                // TRN Filament settings nozzle tag: %1% is the nozzle flow tag, e.g. "HF". These values are for the nozzle sizes without a tag of their own.
+                options.push_back(format_wxstr(_L("%1%, other sizes"), label));
+        }
         return options;
     }
 
@@ -9953,13 +10269,59 @@ void Tab::update_variant_sizer_visibility()
 {
     if (!m_variant_sizer)
         return;
-    const bool show = variant_switch_active() && m_active_page && !m_active_page->m_opt_id_map.empty();
-    m_main_sizer->Show(m_variant_sizer, show);
+    const bool on_page = m_active_page && !m_active_page->m_opt_id_map.empty();
+    // A filament with a single variant also shows the row where it can get values per nozzle size.
+    const bool sizes = m_add_nozzle_size && offers_nozzle_sizes();
+    const bool show  = on_page && variant_switch_active();
+    m_main_sizer->Show(m_variant_sizer, on_page && (show || sizes));
     if (m_extruder_sync) {
         m_extruder_sync->Show(show);
         m_extruder_sync->Enable(extruder_sync_enabled());
     }
+    if (m_add_nozzle_size) {
+        m_add_nozzle_size->Show(on_page && sizes);
+        m_remove_nozzle_size->Show(on_page && sizes);
+        m_combine_nozzle_sizes->Show(on_page && sizes);
+        m_remove_nozzle_size->Enable(can_remove_nozzle_size());
+    }
+    update_variant_legend();
     GetParent()->Layout();
+}
+
+void Tab::update_variant_legend()
+{
+    const bool     filament = m_type == Preset::TYPE_FILAMENT;
+    const bool     active   = variant_switch_active();
+    const wxString selected = !active ? wxString() : m_variant_combo ? m_variant_combo->GetSelectedText() : m_extruder_switch->GetSelectedText();
+
+    wxString per_tool_hint, shared_hint;
+    if (active) {
+        // TRN Tooltip of a setting with a value per tool or nozzle. %1% is the tag selected above the settings, e.g. "T2 HF" or "HF 0.6".
+        per_tool_hint = format_wxstr(_L("This value is for: %1%"), selected);
+        shared_hint   = filament ? _L("This value applies to all nozzles.") : _L("This value applies to all tools.");
+    }
+    for (const PageShp &page : m_pages)
+        for (const ConfigOptionsGroupShp &group : page->m_optgroups) {
+            group->per_tool_hint = per_tool_hint;
+            group->shared_hint   = shared_hint;
+        }
+
+    if (!m_variant_legend)
+        return;
+    // Without a choice of tags, a filament that can get values per nozzle size still says that it has none.
+    const bool show = m_active_page && (active || (m_add_nozzle_size && offers_nozzle_sizes()));
+    if (show) {
+        const bool per_tool = active && !m_active_page->m_opt_id_map.empty();
+        if (!per_tool)
+            m_variant_legend->SetLabel(filament ? _L("All settings on this page apply to all nozzles.") : _L("All settings on this page apply to all tools."));
+        else if (filament)
+            // TRN Legend above the filament settings. %1% is the selected tag, e.g. "HF 0.6". Marked settings have a coloured bar at the left.
+            m_variant_legend->SetLabel(format_wxstr(_L("Marked settings: %1%\nOther settings: all nozzles"), selected));
+        else
+            // TRN Legend above the process and printer settings. %1% is the selected tag, e.g. "T2 HF". Marked settings have a coloured bar at the left.
+            m_variant_legend->SetLabel(format_wxstr(_L("Marked settings: %1%\nOther settings: all tools"), selected));
+    }
+    m_main_sizer->Show(m_variant_legend, show);
 }
 
 void Tab::switch_excluder(int extruder_id, bool reload)
@@ -10055,6 +10417,7 @@ void Tab::switch_excluder(int extruder_id, bool reload)
             }
         }
     }
+    update_variant_legend();
     if (reload) {
         reload_config();
         update_changed_ui();

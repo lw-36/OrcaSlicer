@@ -820,18 +820,12 @@ bool Preset::save(DynamicPrintConfig* parent_config)
 
     //BBS: only save difference if it has parent
     if (parent_config) {
-        std::vector<std::string> dirty_options = config.diff(*parent_config);
+        DynamicPrintConfig             parent_values = *parent_config;
+        const std::vector<std::string> dirty_options = Preset::get_options_to_store(type, config, parent_values);
 
         std::string extruder_id_name, extruder_variant_name;
         std::set<std::string> *key_set1 = nullptr, *key_set2 = nullptr;
         Preset::get_extruder_names_and_keysets(type, extruder_id_name, extruder_variant_name, &key_set1, &key_set2);
-
-        if (!extruder_id_name.empty()) {
-            dirty_options.emplace_back(extruder_id_name);
-        }
-        if (!extruder_variant_name.empty()) {
-            dirty_options.emplace_back(extruder_variant_name);
-        }
 
         for (auto option: dirty_options)
         {
@@ -842,7 +836,7 @@ bool Preset::save(DynamicPrintConfig* parent_config)
             else {
                 ConfigOptionVectorBase* opt_vec_src = static_cast<ConfigOptionVectorBase*>(opt_src);
                 ConfigOptionVectorBase* opt_vec_dst = static_cast<ConfigOptionVectorBase*>(opt_dst);
-                ConfigOptionVectorBase* opt_vec_inherit = static_cast<ConfigOptionVectorBase*>(parent_config->option(option));
+                ConfigOptionVectorBase* opt_vec_inherit = static_cast<ConfigOptionVectorBase*>(parent_values.option(option));
                 if (opt_vec_src->size() == 1)
                     opt_dst->set(opt_src);
                 else if (key_set1->find(option) != key_set1->end()) {
@@ -1103,6 +1097,30 @@ void Preset::get_extruder_names_and_keysets(Type type, std::string& extruder_id_
         *p_key_set1 = &empty_options;
         *p_key_set2 = &empty_options;
     }
+}
+
+std::vector<std::string> Preset::get_options_to_store(Type type, const DynamicPrintConfig& config, DynamicPrintConfig& parent_config)
+{
+    const bool filament_sizes = type == Preset::TYPE_FILAMENT &&
+                                (config.has_filament_column_diameters() || parent_config.has_filament_column_diameters());
+    if (filament_sizes)
+        parent_config.adopt_filament_columns(config);
+
+    std::vector<std::string> options = config.diff(parent_config);
+    if (type == Preset::TYPE_FILAMENT)
+        options.erase(std::remove(options.begin(), options.end(), "filament_extruder_diameter"), options.end());
+
+    std::string extruder_id_name, extruder_variant_name;
+    std::set<std::string> *key_set1 = nullptr, *key_set2 = nullptr;
+    Preset::get_extruder_names_and_keysets(type, extruder_id_name, extruder_variant_name, &key_set1, &key_set2);
+    if (!extruder_id_name.empty())
+        options.emplace_back(extruder_id_name);
+    if (!extruder_variant_name.empty())
+        options.emplace_back(extruder_variant_name);
+    // Stored even when the parent has the same sizes, which it may change later.
+    if (filament_sizes && config.has("filament_extruder_diameter"))
+        options.emplace_back("filament_extruder_diameter");
+    return options;
 }
 
 DynamicPrintConfig Preset::load_external_config(Type type, const DynamicPrintConfig &default_config, const DynamicPrintConfig &project_config,
@@ -1625,7 +1643,7 @@ static std::vector<std::string> s_Preset_filament_options {/*"filament_colour", 
     //BBS
     "filament_wipe_distance", "additional_cooling_fan_speed",
     "nozzle_temperature_range_low", "nozzle_temperature_range_high",
-    "filament_extruder_variant",
+    "filament_extruder_variant", "filament_extruder_diameter",
     //SoftFever
     "enable_pressure_advance", "pressure_advance","adaptive_pressure_advance","adaptive_pressure_advance_model","adaptive_pressure_advance_overhangs", "adaptive_pressure_advance_bridges","chamber_temperature", "filament_shrink","filament_shrinkage_compensation_z", "support_material_interface_fan_speed","internal_bridge_fan_speed", "filament_notes" /*,"filament_seam_gap"*/,
     "ironing_fan_speed",
@@ -2279,18 +2297,12 @@ Preset* PresetCollection::get_preset_differed_for_save(Preset& preset)
         *new_preset = preset;
 
         DynamicPrintConfig temp_config;
-        std::vector<std::string> dirty_options = preset.config.diff(parent_preset->config);
+        DynamicPrintConfig             parent_values = parent_preset->config;
+        const std::vector<std::string> dirty_options = Preset::get_options_to_store(m_type, preset.config, parent_values);
 
         std::string extruder_id_name, extruder_variant_name;
         std::set<std::string> *key_set1 = nullptr, *key_set2 = nullptr;
         Preset::get_extruder_names_and_keysets(m_type, extruder_id_name, extruder_variant_name, &key_set1, &key_set2);
-
-        if (!extruder_id_name.empty()) {
-            dirty_options.emplace_back(extruder_id_name);
-        }
-        if (!extruder_variant_name.empty()) {
-            dirty_options.emplace_back(extruder_variant_name);
-        }
 
         for (auto option: dirty_options)
         {
@@ -2301,7 +2313,7 @@ Preset* PresetCollection::get_preset_differed_for_save(Preset& preset)
             else {
                 ConfigOptionVectorBase* opt_vec_src = static_cast<ConfigOptionVectorBase*>(opt_src);
                 ConfigOptionVectorBase* opt_vec_dst = static_cast<ConfigOptionVectorBase*>(opt_dst);
-                ConfigOptionVectorBase* opt_vec_inherit = static_cast<ConfigOptionVectorBase*>(parent_preset->config.option(option));
+                ConfigOptionVectorBase* opt_vec_inherit = static_cast<ConfigOptionVectorBase*>(parent_values.option(option));
                 if (opt_vec_src->size() == 1)
                     opt_dst->set(opt_src);
                 else if (key_set1->find(option) != key_set1->end()) {
@@ -2344,18 +2356,10 @@ int PresetCollection::get_differed_values_to_update(Preset& preset, std::map<std
         parent_preset = this->find_preset(inherit_preset, false, true);
     }
     if (parent_preset) {
-        DynamicPrintConfig temp_config;
-        std::vector<std::string> dirty_options = preset.config.diff(parent_preset->config);
-
-        // Send the variant layout even when it matches the parent's, as the local save does: the loader
+        // This sends the variant layout even when it matches the parent's, as the local save does: the loader
         // sizes the per-variant values by it and would otherwise keep only the first one.
-        std::string extruder_id_name, extruder_variant_name;
-        std::set<std::string> *key_set1 = nullptr, *key_set2 = nullptr;
-        Preset::get_extruder_names_and_keysets(m_type, extruder_id_name, extruder_variant_name, &key_set1, &key_set2);
-        if (!extruder_id_name.empty())
-            dirty_options.emplace_back(extruder_id_name);
-        if (!extruder_variant_name.empty())
-            dirty_options.emplace_back(extruder_variant_name);
+        DynamicPrintConfig             parent_values = parent_preset->config;
+        const std::vector<std::string> dirty_options = Preset::get_options_to_store(m_type, preset.config, parent_values);
 
         for (auto option: dirty_options)
         {

@@ -71,7 +71,8 @@ std::vector<PrusaConnectPrinter> parse_prusa_connect_printers(const nlohmann::js
                 if (const auto it = tool_node.find("nozzle_diameter"); it != tool_node.end() && it->is_number())
                     tool.nozzle_diameter = std::max(0., it->get<double>());
                 tool.hardened  = bool_field(tool_node, "hardened", true);
-                tool.high_flow = bool_field(tool_node, "high_flow", true);
+                if (const auto it = tool_node.find("high_flow"); it != tool_node.end() && it->is_boolean())
+                    tool.high_flow = it->get<bool>();
                 tool.material  = filament_type(string_field(tool_node, "material"));
                 tool.brand     = string_field(tool_node, "brand");
                 tool.colour    = rgb_colour(string_field(tool_node, "colour"));

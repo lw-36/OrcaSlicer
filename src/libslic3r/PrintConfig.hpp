@@ -30,6 +30,7 @@
 #include <boost/preprocessor/stringize.hpp>
 #include <boost/preprocessor/tuple/elem.hpp>
 #include <boost/preprocessor/tuple/to_seq.hpp>
+#include <optional>
 #include <set>
 #include <unordered_map>
 #include <string>
@@ -721,6 +722,18 @@ extern int find_variant_index(const std::string& variant, int variant_id_1based,
 extern std::vector<int> map_variant_indices(const std::vector<std::string>& variants, const std::vector<int>& ids,
                                             const std::vector<std::string>& from_variants, const std::vector<int>& from_ids);
 
+// The filament column a nozzle takes its values from, among the columns of filament_id_1based (< 0 or empty ids match
+// any). `diameters` is filament_extruder_diameter: the nozzle size a column is for, 0 or a missing entry for any size.
+// In order of preference:
+//  1. the same variant and size
+//  2. the same variant for any size
+//  3. the same size and extruder type with another flow
+//  4. the same variant for the next smaller size, whose flow limit is safe on a larger nozzle, else the next larger
+//  5. the filament's first column
+// Without sizes, or for an unknown nozzle_diameter (0), this is find_variant_index.
+extern int find_filament_column(const std::string& variant, double nozzle_diameter, int filament_id_1based,
+                                const std::vector<std::string>& variants, const std::vector<double>& diameters, const std::vector<int>& ids);
+
 // Variant index lookup: scans a variant list (paired with its 1-based extruder/filament ids) for the
 // entry matching the given extruder/volume type and id, as find_variant_index. Returns 0 when the id
 // has no variant.
@@ -748,6 +761,16 @@ static std::set<NozzleVolumeType> get_valid_nozzle_volume_type() {
 // treated as "unknown", not as "none". nvtHybrid is never reported: it describes an extruder
 // holding a mix of nozzles, not a nozzle the profile can offer.
 extern std::set<NozzleVolumeType> get_extruder_supported_nozzle_volume_types(const DynamicPrintConfig &printer_config, int extruder_id);
+
+// The flow of an extruder that takes one nozzle flow type only, Standard or High Flow: the printer preset decides it.
+// Empty for an extruder that offers a choice, made per project, or another type.
+extern std::optional<NozzleVolumeType> get_extruder_fixed_flow(const DynamicPrintConfig &printer_config, int extruder_id);
+// Gives such an extruder the other flow: its extruder_variant_list entry, default type and variant column. The column
+// keeps its values. False when the extruder has no fixed flow.
+extern bool set_extruder_fixed_flow(DynamicPrintConfig &printer_config, int extruder_id, NozzleVolumeType flow);
+// Names the printer_extruder_variant column of every extruder that has a single one after its extruder_variant_list
+// entry, for a preset whose list differs from that of its parent, which the columns came from.
+extern void name_single_variant_columns(DynamicPrintConfig &printer_config);
 
 // default_nozzle_volume_type holds 1 value, one per extruder, or one per rack slot (all slots of extruder 0,
 // then extruder 1, ...; e.g. the H3C's 9 slots with a TPU285 hotend). These read it in any of those shapes.
@@ -1086,13 +1109,24 @@ public:
     // filament_diameter). Its variants then have to be resolved even on a printer with a single
     // extruder variant, which picks the filament's variant of the same variant string.
     bool has_multi_variant_filament() const;
+    // Rebuilds every filament_options_with_variant value of a single filament's config, column i from the present
+    // column source_columns[i]. Adds, removes and reorders columns.
+    void select_filament_columns(const std::vector<int>& source_columns);
+    // Gives a single filament's config the columns of another one. Each takes its values from the present column a
+    // nozzle of its variant and size would use.
+    void adopt_filament_columns(const DynamicPrintConfig& layout);
+    // The sizes of the filament's columns, one per filament_extruder_variant entry.
+    std::vector<double> filament_column_diameters() const;
+    // Whether any of the filament's columns is for one nozzle size only.
+    bool has_filament_column_diameters() const;
     // Counts the config slots of a printer: one per (extruder x nozzle volume type) as described by
     // extruder_nozzle_stats, or simply one per extruder when the stats are absent/mismatched. A Hybrid
     // extruder the stats give no types takes those of its default_nozzle_volume_type, and a Hybrid one-tool
     // rack takes those of the nozzles the topology lists as installed.
     // Fills nozzle_volume_types with each extruder's volume types in ascending enum order.
     int get_extruder_nozzle_volume_count(int extruder_count, std::vector<std::vector<NozzleVolumeType>>& nozzle_volume_types) const;
-    int get_index_for_extruder(int extruder_or_filament_id, std::string id_name, ExtruderType extruder_type, NozzleVolumeType nozzle_volume_type, std::string variant_name, unsigned int stride = 1) const;
+    int get_index_for_extruder(int extruder_or_filament_id, std::string id_name, ExtruderType extruder_type, NozzleVolumeType nozzle_volume_type, std::string variant_name, unsigned int stride = 1,
+                               double nozzle_diameter = 0.) const; // nozzle_diameter: for filament columns, see find_filament_column
     std::vector<int> update_values_to_printer_extruders(DynamicPrintConfig& printer_config, int extruder_count, int extruder_nozzle_volume_count, std::vector<std::vector<NozzleVolumeType>>& nv_types,
         std::set<std::string>& key_set, std::string id_name, std::string variant_name, unsigned int stride = 1, unsigned int extruder_id = 0, NozzleVolumeType filament_nvt = nvtStandard);
     void update_values_to_printer_extruders_for_multiple_filaments(DynamicPrintConfig& printer_config, int extruder_count, int extruder_nozzle_volume_count, std::set<std::string>& key_set, std::string id_name, std::string variant_name);
@@ -1938,6 +1972,7 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionInts,                filament_map_2)) //used for multi nozzle, map filament to the index identified by extruder+nozzle_volume_type
     //((ConfigOptionInts,                filament_extruder_id))
     ((ConfigOptionStrings,             filament_extruder_variant))
+    ((ConfigOptionFloats,              filament_extruder_diameter))
     ((ConfigOptionInts,                filament_self_index))
     ((ConfigOptionBool,                support_object_skip_flush))
     ((ConfigOptionEnum<BedTempFormula>, bed_temperature_formula))

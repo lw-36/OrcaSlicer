@@ -48,8 +48,9 @@ conditions; shutdown parks the tool and turns off the used heaters and dock fan.
 ## Configuration boundaries
 
 The scripts use Orca's temperature, retraction, fan and speed option names. The
-nozzle-check high-flow flag is fixed because these presets describe HF nozzles;
-the abrasive-material flag is derived from the filament's required nozzle HRC.
+nozzle-check high-flow flag follows each tool's nozzle flow type, High Flow unless
+"High flow nozzle" is cleared for the tool; the abrasive-material flag is derived
+from the filament's required nozzle HRC.
 An unset idle temperature uses Orca's zero sentinel. ABS's source XY shrinkage
 compensation is represented using Orca's retained-size percentage.
 

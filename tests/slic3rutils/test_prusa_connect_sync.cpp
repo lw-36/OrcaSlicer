@@ -69,12 +69,14 @@ TEST_CASE("Prusa Connect tools are read with their nozzle and filament", "[Prusa
     CHECK(tools[0].material.empty());
     CHECK(tools[1].nozzle_diameter == Catch::Approx(0.6));
     CHECK_FALSE(tools[1].hardened);
-    CHECK_FALSE(tools[1].high_flow);
+    CHECK(tools[0].high_flow == true);
+    CHECK(tools[1].high_flow == false);
     CHECK(tools[1].material == "TPU");
     CHECK(tools[1].brand == "Prusament");
     CHECK(tools[1].colour == "#008FBE");
     CHECK(tools[2].nozzle_diameter == 0.);
     CHECK(tools[3].nozzle_diameter == 0.);
+    CHECK_FALSE(tools[3].high_flow.has_value());
     CHECK(tools[3].material.empty());
     CHECK(tools[3].colour.empty());
     CHECK(parse_prusa_connect_printers(nlohmann::json::object()).empty());

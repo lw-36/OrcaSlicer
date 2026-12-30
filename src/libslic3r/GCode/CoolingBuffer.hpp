@@ -37,11 +37,11 @@ public:
 
 private:
 	CoolingBuffer& operator=(const CoolingBuffer&) = delete;
-    std::vector<PerExtruderAdjustments> parse_layer_gcode(const std::string &gcode, std::vector<float> &current_pos);
+    std::vector<PerExtruderAdjustments> parse_layer_gcode(const std::string &gcode, size_t layer_id, std::vector<float> &current_pos);
     // The slowdown aims at time_scale times each minimum layer time, in the time at the feed rates.
     float       calculate_layer_slowdown(std::vector<PerExtruderAdjustments> &per_extruder_adjustments, float time_scale);
     // ORCA: Slows the layer down to the minimum layer time as the time estimate gives it, and returns that time.
-    float       slow_down_layer(const std::string &gcode, std::vector<PerExtruderAdjustments> &per_extruder_adjustments);
+    float       slow_down_layer(const std::string &gcode, size_t layer_id, std::vector<PerExtruderAdjustments> &per_extruder_adjustments);
     // ORCA: The time of the layer's timed part, with acceleration, as the preview estimates it.
     float       estimate_layer_time(const std::string &gcode, const std::vector<PerExtruderAdjustments> &per_extruder_adjustments);
     void        remember_motion_setting(const std::string &line);

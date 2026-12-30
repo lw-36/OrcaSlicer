@@ -3749,7 +3749,28 @@ int CLI::run(int argc, char **argv)
             // the filaments the project did not know about.
             if ((int) curr_variant_opt->values.size() < filament_count)
                 curr_variant_opt->values.resize(filament_count, get_extruder_variant_string(etDirectDrive, nvtStandard));
-            const ConfigOptionStrings *new_variant_opt = dynamic_cast<const ConfigOptionStrings*>(config.option("filament_extruder_variant", true));
+            //ORCA: the project's columns of this filament, with the nozzle sizes they are for
+            DynamicPrintConfig slot_columns;
+            const auto *curr_diameter_opt = m_print_config.option<ConfigOptionFloats>("filament_extruder_diameter");
+            std::vector<std::string> &slot_variants  = slot_columns.option<ConfigOptionStrings>("filament_extruder_variant", true)->values;
+            std::vector<double>      &slot_diameters = slot_columns.option<ConfigOptionFloats>("filament_extruder_diameter", true)->values;
+            slot_variants.clear();
+            slot_diameters.clear();
+            for (int j = old_start_indice[filament_index - 1]; j < old_start_indice[filament_index - 1] + old_variant_counts[filament_index - 1] && j < (int) curr_variant_opt->values.size(); j++) {
+                slot_variants.push_back(curr_variant_opt->values[j]);
+                slot_diameters.push_back(curr_diameter_opt && j < (int) curr_diameter_opt->size() ? curr_diameter_opt->values[j] : 0.);
+            }
+            config.option("filament_extruder_variant", true);
+            if (curr_diameter_opt || config.has("filament_extruder_diameter")) {
+                // Sizes the user gave the filament stay: bring the system preset's values onto its columns.
+                if (!loaded && std::find(different_keys.begin(), different_keys.end(), "filament_extruder_diameter") != different_keys.end() &&
+                    (slot_columns.has_filament_column_diameters() || config.has_filament_column_diameters()))
+                    config.adopt_filament_columns(slot_columns);
+                // A filament without sizes replaces those of the slot.
+                const std::vector<double> config_diameters = config.filament_column_diameters();
+                config.option<ConfigOptionFloats>("filament_extruder_diameter", true)->values = config_diameters;
+            }
+            const ConfigOptionStrings *new_variant_opt = config.option<ConfigOptionStrings>("filament_extruder_variant");
 
             std::vector<int> new_variant_indice;
             int new_variant_count = new_variant_opt->size(), old_variant_count = old_variant_counts[filament_index - 1];
@@ -3757,13 +3778,11 @@ int CLI::run(int argc, char **argv)
 
             for (int i = 0; i < new_variant_count; i++)
             {
-                for (int j = old_start_indice[filament_index - 1]; j < old_start_indice[filament_index - 1] + old_variant_count && j < (int) curr_variant_opt->values.size(); j++)
-                {
-                    if (curr_variant_opt->values[j] == new_variant_opt->values[i]) {
-                        new_variant_indice[i] = j;
-                        break;
-                    }
-                }
+                const auto *new_diameter_opt = config.option<ConfigOptionFloats>("filament_extruder_diameter");
+                const double new_diameter = new_diameter_opt && i < (int) new_diameter_opt->size() ? new_diameter_opt->values[i] : 0.;
+                const int j = slot_variants.empty() ? -1 : find_filament_column(new_variant_opt->values[i], new_diameter, -1, slot_variants, slot_diameters, {});
+                if (j >= 0 && slot_variants[j] == new_variant_opt->values[i])
+                    new_variant_indice[i] = old_start_indice[filament_index - 1] + j;
             }
 
             //parse the filament value to index th

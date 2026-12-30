@@ -553,6 +553,51 @@ SCENARIO("update_diff_values_to_child_config keeps a child's values on variants 
     }
 }
 
+TEST_CASE("The fixed flow type of one extruder changes without moving its values", "[Config][Variant]") {
+    auto make_printer = [] {
+        Slic3r::DynamicPrintConfig config;
+        config.set_deserialize_strict({{"nozzle_diameter", "0.4,0.4"},
+                                       {"extruder_type", "Direct Drive,Direct Drive"},
+                                       {"default_nozzle_volume_type", "High Flow,High Flow"},
+                                       {"printer_extruder_id", "1,2"},
+                                       {"retraction_length", "0.8,0.8"}});
+        for (const char *key : {"extruder_variant_list", "printer_extruder_variant"})
+            config.set_key_value(key, new Slic3r::ConfigOptionStrings({"Direct Drive High Flow", "Direct Drive High Flow"}));
+        return config;
+    };
+    const std::vector<std::string> second_standard{"Direct Drive High Flow", "Direct Drive Standard"};
+
+    Slic3r::DynamicPrintConfig child = make_printer();
+    child.set_deserialize_strict("retraction_length", "0.8,1.5");
+    REQUIRE(Slic3r::set_extruder_fixed_flow(child, 1, Slic3r::nvtStandard));
+    CHECK(Slic3r::get_extruder_fixed_flow(child, 0) == Slic3r::nvtHighFlow);
+    CHECK(Slic3r::get_extruder_fixed_flow(child, 1) == Slic3r::nvtStandard);
+    CHECK(child.option<Slic3r::ConfigOptionStrings>("printer_extruder_variant")->values == second_standard);
+    CHECK(Slic3r::get_default_nozzle_volume_types_per_extruder(child) == std::vector<int>{Slic3r::nvtHighFlow, Slic3r::nvtStandard});
+
+    SECTION("a saved preset keeps it when loaded over its parent") {
+        Slic3r::DynamicPrintConfig loaded = make_printer();
+        loaded.update_diff_values_to_child_config(child, "printer_extruder_id", "printer_extruder_variant",
+                                                  Slic3r::printer_options_with_variant_1, Slic3r::printer_options_with_variant_2);
+        CHECK(loaded.option<Slic3r::ConfigOptionStrings>("printer_extruder_variant")->values == second_standard);
+        CHECK(loaded.opt_serialize("retraction_length") == "0.8,1.5");
+    }
+    SECTION("a project keeps it when loaded over its base") {
+        Slic3r::DynamicPrintConfig base = make_printer();
+        child.update_non_diff_values_to_base_config(base, child.keys(),
+                                                    {"extruder_variant_list", "default_nozzle_volume_type", "printer_extruder_variant", "retraction_length"},
+                                                    "printer_extruder_id", "printer_extruder_variant",
+                                                    Slic3r::printer_options_with_variant_1, Slic3r::printer_options_with_variant_2);
+        CHECK(child.option<Slic3r::ConfigOptionStrings>("printer_extruder_variant")->values == second_standard);
+        CHECK(child.opt_serialize("retraction_length") == "0.8,1.5");
+    }
+    SECTION("an extruder that offers both flow types is left alone") {
+        child.option<Slic3r::ConfigOptionStrings>("extruder_variant_list")->values[1] = "Direct Drive Standard,Direct Drive High Flow";
+        CHECK_FALSE(Slic3r::get_extruder_fixed_flow(child, 1).has_value());
+        CHECK_FALSE(Slic3r::set_extruder_fixed_flow(child, 1, Slic3r::nvtHighFlow));
+    }
+}
+
 SCENARIO("update_non_diff_values_to_base_config keeps a project's changed values on variants it does not list",
          "[Config][Variant]") {
     std::set<std::string> no_keys;

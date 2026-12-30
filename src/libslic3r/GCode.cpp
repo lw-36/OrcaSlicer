@@ -11796,6 +11796,9 @@ void GCode::update_placeholder_parser_with_variant_params()
     this->placeholder_parser().set("enable_pressure_advance",             new ConfigOptionBools(remap_by_filament(m_config.enable_pressure_advance)));
     this->placeholder_parser().set("fan_min_speed",                       new ConfigOptionFloats(remap_by_filament(m_config.fan_min_speed)));
     this->placeholder_parser().set("fan_max_speed",                       new ConfigOptionFloats(remap_by_filament(m_config.fan_max_speed)));
+    this->placeholder_parser().set("fan_cooling_layer_time",              new ConfigOptionFloats(remap_by_filament(m_config.fan_cooling_layer_time)));
+    this->placeholder_parser().set("slow_down_layer_time",                new ConfigOptionFloats(remap_by_filament(m_config.slow_down_layer_time)));
+    this->placeholder_parser().set("overhang_fan_speed",                  new ConfigOptionInts(remap_by_filament(m_config.overhang_fan_speed)));
     this->placeholder_parser().set("additional_cooling_fan_speed",        new ConfigOptionInts(remap_by_filament(m_config.additional_cooling_fan_speed)));
     this->placeholder_parser().set("filament_minimal_purge_on_wipe_tower", new ConfigOptionFloats(remap_by_filament(m_config.filament_minimal_purge_on_wipe_tower)));
     this->placeholder_parser().set("filament_multitool_ramming",          new ConfigOptionBools(remap_by_filament(m_config.filament_multitool_ramming)));

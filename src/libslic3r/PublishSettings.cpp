@@ -172,6 +172,20 @@ PublishResolvedColumn publish_resolved_column(const DynamicPrintConfig &uncompac
         out.exact        = true;
         out.used_variant = out.required_variant;
     }
+    // Columns for one nozzle size: the size decides too.
+    const auto *nozzles = uncompacted.option<ConfigOptionFloats>("nozzle_diameter");
+    if (variants != nullptr && nozzles != nullptr && !nozzles->empty() && uncompacted.has_filament_column_diameters()) {
+        const std::vector<double> file_diameters = uncompacted.filament_column_diameters();
+        std::vector<std::string>  slot_variants;
+        std::vector<double>       slot_diameters;
+        for (const size_t column : columns) {
+            slot_variants.push_back(column < variants->size() ? variants->get_at(column) : std::string());
+            slot_diameters.push_back(column < file_diameters.size() ? file_diameters[column] : 0.);
+        }
+        const int local  = find_filament_column(out.required_variant, nozzles->get_at(size_t(extruder - 1)), -1, slot_variants, slot_diameters, {});
+        out.file_column  = columns[size_t(std::max(0, local))];
+        out.used_variant = slot_variants[size_t(std::max(0, local))];
+    }
     return out;
 }
 
@@ -620,7 +634,8 @@ DynamicPrintConfig filter_published_config(
         "filament_ids",
         "filament_diameter",
         "filament_self_index",
-        "filament_extruder_variant"
+        "filament_extruder_variant",
+        "filament_extruder_diameter"
     };
     for (const std::string &key : s_material_identity_keys) {
         base_keys_to_include.insert(key);

@@ -5560,7 +5560,9 @@ int PresetBundle::get_filament_variant_index(const DynamicPrintConfig &filament_
 {
     const auto        *extruder_types = printer_config.option<ConfigOptionEnumsGeneric>("extruder_type");
     const ExtruderType extruder_type  = extruder_types && !extruder_types->empty() ? ExtruderType(extruder_types->get_at(extruder_id)) : etDirectDrive;
-    return std::max(0, filament_config.get_index_for_extruder(1, "", extruder_type, nozzle_volume_type, "filament_extruder_variant"));
+    const auto  *nozzles         = printer_config.option<ConfigOptionFloats>("nozzle_diameter");
+    const double nozzle_diameter = nozzles && !nozzles->empty() ? nozzles->get_at(extruder_id) : 0.;
+    return std::max(0, filament_config.get_index_for_extruder(1, "", extruder_type, nozzle_volume_type, "filament_extruder_variant", 1, nozzle_diameter));
 }
 
 bool PresetBundle::check_filament_temp_equation_by_printer_type_and_nozzle_for_mas_tray(
@@ -5902,6 +5904,24 @@ std::set<std::string> PresetBundle::project_different_keys(const std::string &di
     return keys_set;
 }
 
+// The parent with the columns of a filament that has values per nozzle size, so that only values that differ from the
+// parent's for the same nozzle count as changed.
+static Preset filament_parent_on_columns_of(const DynamicPrintConfig &filament, const Preset &parent)
+{
+    Preset laid_out = parent;
+    if (filament.has_filament_column_diameters() || parent.config.has_filament_column_diameters())
+        laid_out.config.adopt_filament_columns(filament);
+    return laid_out;
+}
+
+// Loading a project takes the filament's columns for its own only when their sizes are listed as changed.
+static void add_changed_filament_sizes(const DynamicPrintConfig &filament, const Preset &parent, std::vector<std::string> &changed)
+{
+    if (filament.filament_column_diameters() != parent.config.filament_column_diameters() &&
+        std::find(changed.begin(), changed.end(), "filament_extruder_diameter") == changed.end())
+        changed.emplace_back("filament_extruder_diameter");
+}
+
 DynamicPrintConfig PresetBundle::full_fff_config(bool apply_extruder, std::optional<std::vector<int>> filament_maps_new, std::optional<std::vector<int>> filament_volume_maps_new) const
 {
     DynamicPrintConfig out;
@@ -6026,7 +6046,10 @@ DynamicPrintConfig PresetBundle::full_fff_config(bool apply_extruder, std::optio
         std::string different_filament_settings;
         const Preset* filament_parent_preset =  this->filaments.get_selected_preset_parent();
         if (filament_parent_preset) {
-            std::vector<std::string> dirty_options = this->filaments.dirty_options_without_option_list(&(this->filaments.get_edited_preset()), filament_parent_preset, ignore_settings_list, false);
+            const Preset &edited = this->filaments.get_edited_preset();
+            const Preset  parent = filament_parent_on_columns_of(edited.config, *filament_parent_preset);
+            std::vector<std::string> dirty_options = this->filaments.dirty_options_without_option_list(&edited, &parent, ignore_settings_list, false);
+            add_changed_filament_sizes(edited.config, *filament_parent_preset, dirty_options);
             if (!dirty_options.empty()) {
                 different_filament_settings = Slic3r::escape_strings_cstyle(dirty_options);
             }
@@ -6082,7 +6105,8 @@ DynamicPrintConfig PresetBundle::full_fff_config(bool apply_extruder, std::optio
                 filament_parent_preset =  const_cast<PresetBundle*>(this)->filaments.find_preset(filament_inherits, false, true);
 
             if (filament_parent_preset) {
-                std::vector<std::string> dirty_options = cfg_rw.diff(filament_parent_preset->config);
+                std::vector<std::string> dirty_options = cfg_rw.diff(filament_parent_on_columns_of(cfg_rw, *filament_parent_preset).config);
+                add_changed_filament_sizes(cfg_rw, *filament_parent_preset, dirty_options);
                 if (!dirty_options.empty()) {
                     auto iter = dirty_options.begin();
                     while (iter != dirty_options.end()) {
@@ -7554,7 +7578,7 @@ void PresetBundle::load_config_file_config(const std::string &name_or_path, bool
                             continue;
                         // Layout keys describe the file's variant columns; they are never a value
                         // to overlay (and overwriting one would corrupt every later lookup).
-                        if (base_key == "filament_extruder_variant" || base_key == "filament_self_index")
+                        if (base_key == "filament_extruder_variant" || base_key == "filament_extruder_diameter" || base_key == "filament_self_index")
                             continue;
                         const ConfigOption* src_opt = config.option(base_key);
                         if (src_opt == nullptr || !src_opt->is_vector()) {
@@ -7603,7 +7627,16 @@ void PresetBundle::load_config_file_config(const std::string &name_or_path, bool
                             continue;
                         }
                         const std::string          &variant = variant_list->get_at(column);
-                        const std::optional<size_t> local   = publish_match_variant(preset_config, std::nullopt, variant);
+                        std::optional<size_t>       local   = publish_match_variant(preset_config, std::nullopt, variant);
+                        // Among the receiver's columns of that variant, the one for the author's nozzle size.
+                        if (local.has_value() && preset_config.has_filament_column_diameters()) {
+                            const auto  *sizes = config.option<ConfigOptionFloats>("filament_extruder_diameter");
+                            const double size  = sizes != nullptr && size_t(column) < sizes->size() ? sizes->values[column] : 0.;
+                            const auto  &names = preset_config.option<ConfigOptionStrings>("filament_extruder_variant")->values;
+                            const int    match = find_filament_column(variant, size, -1, names, preset_config.filament_column_diameters(), {});
+                            if (match >= 0 && names[match] == variant)
+                                local = size_t(match);
+                        }
                         if (!local.has_value()) {
                             skipped_keys.emplace_back("material:" + material_label + " (" + key + ", variant \"" + variant +
                                                       "\" not in receiver preset)");
@@ -7784,6 +7817,12 @@ void PresetBundle::load_config_file_config(const std::string &name_or_path, bool
                                     author_variants.push_back(src_variants->get_at(column));
                         }
                         const bool author_layout = !full_columns.empty() && author_variants.size() == full_columns.size();
+                        // The nozzle size of each column, 0 (any) in a file without them.
+                        std::vector<double> author_diameters(author_variants.size(), 0.);
+                        if (const auto *src_diameters = config.option<ConfigOptionFloats>("filament_extruder_diameter"); src_diameters && author_layout)
+                            for (size_t i = 0; i < full_columns.size(); ++i)
+                                if (full_columns[i] < src_diameters->size())
+                                    author_diameters[i] = src_diameters->values[full_columns[i]];
 
                         std::string dedup_key = entry.setting_id + std::string("\x1f") + entry.preset_name;
                         // Identity-less hand-crafted files (empty setting_id+name) must not
@@ -7797,6 +7836,11 @@ void PresetBundle::load_config_file_config(const std::string &name_or_path, bool
                         // different variants cannot share a copy.
                         for (const std::string &variant : author_variants)
                             dedup_key += std::string("\x1f") + variant;
+                        for (const double diameter : author_diameters)
+                            if (diameter > 0.)
+                                dedup_key += std::string("\x1f") + float_to_string_decimal_point(diameter);
+                            else
+                                dedup_key += "\x1f";
                         std::string new_name;
                         const auto dedup_it = published_full_dedup.find(dedup_key);
                         if (dedup_it != published_full_dedup.end()) {
@@ -7812,7 +7856,8 @@ void PresetBundle::load_config_file_config(const std::string &name_or_path, bool
                                     continue;
                                 // Layout keys describe the file's variant columns; the block below
                                 // writes the copy's variant list from the file.
-                                if (base_key == "filament_extruder_variant" || base_key == "filament_self_index")
+                                if (base_key == "filament_extruder_variant" || base_key == "filament_extruder_diameter" ||
+                                    base_key == "filament_self_index")
                                     continue;
                                 const ConfigOption* src_opt = config.option(base_key);
                                 if (src_opt == nullptr || !src_opt->is_vector()) {
@@ -7866,12 +7911,13 @@ void PresetBundle::load_config_file_config(const std::string &name_or_path, bool
                                 std::vector<std::string> receiver_variants;
                                 if (const auto *recv_list = new_cfg.option<ConfigOptionStrings>("filament_extruder_variant"))
                                     receiver_variants = recv_list->values;
-                                const bool same_layout = receiver_variants == author_variants ||
+                                const bool same_layout = (receiver_variants == author_variants &&
+                                                          new_cfg.filament_column_diameters() == author_diameters) ||
                                                          receiver_variants.size() <= 1;
                                 for (const std::string &key : new_cfg.keys()) {
-                                    // The layout key is the reference every other key is checked
-                                    // against; it is set below, never dropped.
-                                    if (key == "filament_extruder_variant")
+                                    // The layout keys are the reference every other key is checked
+                                    // against; they are set below, never dropped.
+                                    if (key == "filament_extruder_variant" || key == "filament_extruder_diameter")
                                         continue;
                                     if (filament_options_with_variant.count(key) == 0)
                                         continue;
@@ -7888,6 +7934,7 @@ void PresetBundle::load_config_file_config(const std::string &name_or_path, bool
                                 }
                                 if (auto *dst_variants = new_cfg.option<ConfigOptionStrings>("filament_extruder_variant"))
                                     dst_variants->values = author_variants;
+                                new_cfg.option<ConfigOptionFloats>("filament_extruder_diameter", true)->values = author_diameters;
                             }
                             // The published colour is authoritative even for Full (the payload's
                             // filament_colour plus the explicit publish_color field).

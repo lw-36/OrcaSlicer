@@ -379,6 +379,12 @@ public:
     wxSizer *       m_variant_sizer   = nullptr;
     MultiSwitchButton *  m_extruder_switch = nullptr;
     MultiSwitchButton *  m_variant_combo   = nullptr;
+    // Says below the switch which settings the selection applies to; null on a publish host.
+    Label *              m_variant_legend  = nullptr;
+    // The filament tab's buttons beside m_variant_combo; null on the other tabs and on a publish host.
+    ScalableButton *     m_add_nozzle_size    = nullptr;
+    ScalableButton *     m_remove_nozzle_size = nullptr;
+    ScalableButton *     m_combine_nozzle_sizes = nullptr;
     ScalableButton *m_extruder_sync   = nullptr;
 	wxPanel *       m_extruder_sync_box  = nullptr;
     // Orca: whether m_extruder_switch switches nozzle variants (it then offers sync between them).
@@ -510,6 +516,8 @@ public:
     // Whether the variant switch (m_extruder_switch / m_variant_combo) is enabled: on the printer tab for
     // any multi-extruder printer, on the other tabs when it switches nozzle variants.
     bool        variant_switch_active() const;
+    // Updates the legend below the switch and the tooltips telling per-tool settings from shared ones.
+    void        update_variant_legend();
     // The variant the variant switch shows, 0 without one.
     virtual unsigned int active_variant_index() const { return 0; }
     // The raw index of the extruder/variant switch (m_extruder_switch, or m_variant_combo on a
@@ -520,6 +528,9 @@ public:
     int last_resolved_column() const;
     // Orca: whether `page` is the printer tab's single "Extruder" page, which edits the extruder selected on the switch.
     bool        is_printer_extruder_page(const Page* page) const { return m_type == Preset::TYPE_PRINTER && page && page->title() == "Extruder"; }
+    // Whether the filament can get values per nozzle size here, and whether those selected can be removed.
+    virtual bool offers_nozzle_sizes() const { return false; }
+    virtual bool can_remove_nozzle_size() const { return false; }
     // Shows the variant switch row on pages with options that follow it.
     void        update_variant_sizer_visibility();
     void        update_all_extruder_options_status();
@@ -845,6 +856,8 @@ private:
 	void 			update_volumetric_flow_preset_hints();
     // The variant index the variant switch shows, 0 without one.
     unsigned int    selected_variant_index() const;
+    // Shows the filament's columns after some were added or removed, and selects one.
+    void            on_columns_changed(int selected);
 
     std::map<std::string, ::CheckBox*> m_overrides_options;
 
@@ -867,6 +880,15 @@ public:
 
     // The variant the variant switch shows, 0 without one.
     unsigned int active_variant_index() const override { return selected_variant_index(); }
+
+    // Adds values for a nozzle size the user picks, a copy of the selected ones, or removes the selected ones.
+    void         add_nozzle_size();
+    void         remove_nozzle_size();
+    // Saves a new preset that joins this one with presets of the same filament for other nozzle sizes.
+    void         combine_nozzle_sizes();
+    bool         offers_nozzle_sizes() const override;
+    bool         can_remove_nozzle_size() const override;
+    void         update_custom_dirty(std::vector<std::string> &dirty_options, std::vector<std::string> &nonsys_options) override;
 
     const std::string&	get_custom_gcode(const t_config_option_key& opt_key) override;
     void				set_custom_gcode(const t_config_option_key& opt_key, const std::string& value) override;
@@ -892,6 +914,7 @@ private:
 
     IMEXModesCtrl*      m_imex_modes_ctrl               {nullptr};
     ::Label*            m_lane_feeds_summary            {nullptr};
+    ::CheckBox*         m_high_flow_checkbox            {nullptr};
 public:
 	ScalableButton*	m_reset_to_filament_color = nullptr;
 
@@ -939,6 +962,7 @@ public:
 	wxSizer*	create_bed_shape_widget(wxWindow* parent);
 	wxSizer*	create_lane_feeds_widget(wxWindow* parent, std::weak_ptr<ConfigOptionsGroup> optgroup);
 	void		update_lane_feeds_summary();
+	wxSizer*	create_high_flow_widget(wxWindow* parent, std::weak_ptr<ConfigOptionsGroup> optgroup);
 	void		cache_extruder_cnt(const DynamicPrintConfig* config = nullptr);
 	bool		apply_extruder_cnt_from_cache();
 	void		refresh_printer_agent_dropdown() const;

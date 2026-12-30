@@ -1977,6 +1977,11 @@ void UnsavedChangesDialog::update_tree(Preset::Type type, PresetCollection* pres
                     category = _L("Extruder");
                 const bool ambiguous = dirty_variants_per_option[get_pure_opt_key(opt_key)] > 1;
                 wxString variant_label = from_u8(extruder_variant->values[variant_index]);
+                if (type == Preset::TYPE_FILAMENT)
+                    if (const std::vector<double> diameters = new_config.filament_column_diameters();
+                        variant_index < int(diameters.size()) && diameters[variant_index] > 0.)
+                        // TRN A filament's values for one nozzle: the nozzle's type, e.g. "Direct Drive High Flow", and its diameter.
+                        variant_label = format_wxstr(_L("%1%, %2% mm nozzle"), variant_label, diameters[variant_index]);
                 // Orca: An extruder name only disambiguates variants on printers with multiple extruders.
                 const bool named_extruder = multiple_extruders && extruder_id && variant_index < extruder_id->size() && extruder_id->values[variant_index] > 0;
                 if (named_extruder) {

@@ -208,6 +208,9 @@ public:
 	int				sidetext_width{ -1 };
 	int				sublabel_width{ -1 };
 	bool			draw_multi_extruder { false };
+    // Added to the tooltips of the rows with and without the per-extruder icon; empty when nothing has a value per tool.
+    wxString		per_tool_hint;
+    wxString		shared_hint;
 
     /// Returns a copy of the pointer of the parent wxWindow.
     /// Accessor function is because users are not allowed to change the parent

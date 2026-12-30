@@ -313,6 +313,8 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
         "nozzle_height",
         "extruder_colour",
         "filament_flow_ratio",
+        // Names the size of the chosen filament column. The values taken from the column invalidate their own steps.
+        "filament_extruder_diameter",
         "filament_max_external_volumetric_speed",
         "reduce_fan_stop_start_freq",
         "dont_slow_down_outer_wall",

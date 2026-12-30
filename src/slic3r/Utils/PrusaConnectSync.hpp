@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -13,12 +14,12 @@ class PresetCollection;
 // The nozzles and filaments a multi-tool Prusa printer reports to Prusa Connect.
 struct PrusaConnectTool
 {
-    double      nozzle_diameter = 0.; // 0: not reported
-    bool        hardened        = true;
-    bool        high_flow       = true;
-    std::string material; // "PLA"; empty: nothing loaded
-    std::string brand;    // empty unless a certain filament is assigned to the tool
-    std::string colour;   // "#RRGGBB", or empty
+    double              nozzle_diameter = 0.; // 0: not reported
+    bool                hardened        = true;
+    std::optional<bool> high_flow;            // empty: not reported
+    std::string         material; // "PLA"; empty: nothing loaded
+    std::string         brand;    // empty unless a certain filament is assigned to the tool
+    std::string         colour;   // "#RRGGBB", or empty
 };
 
 struct PrusaConnectPrinter

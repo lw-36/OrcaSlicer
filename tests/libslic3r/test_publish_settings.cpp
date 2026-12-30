@@ -181,6 +181,17 @@ TEST_CASE("Resolved column reports a missing variant as inexact and returns the 
         CHECK(resolved.used_variant == "Direct Drive Standard");
     }
 
+    SECTION("a slot with columns per nozzle size resolves to the size of its extruder") {
+        config.option<ConfigOptionStrings>("filament_extruder_variant")->values         = {"Direct Drive Standard", "Direct Drive Standard", "Direct Drive Standard"};
+        config.option<ConfigOptionFloats>("filament_extruder_diameter", true)->values   = {0., 0.6, 0.};
+        config.option<ConfigOptionFloats>("nozzle_diameter", true)->values              = {0.6};
+        CHECK(publish_resolved_column(config, 0).exact);
+        CHECK(publish_resolved_column(config, 0).file_column == std::optional<size_t>(1));
+        config.option<ConfigOptionFloats>("nozzle_diameter", true)->values = {0.4};
+        CHECK(publish_resolved_column(config, 0).file_column == std::optional<size_t>(0));
+        CHECK(publish_resolved_column(config, 1).file_column == std::optional<size_t>(2));
+    }
+
     SECTION("a hybrid extruder resolves through the slot's own volume type") {
         config.option<ConfigOptionEnumsGeneric>("nozzle_volume_type", true)->values = { int(nvtHybrid) };
         config.option<ConfigOptionInts>("filament_volume_map", true)->values        = { int(nvtStandard), int(nvtStandard) };
@@ -962,10 +973,10 @@ TEST_CASE("Checked state round-trips through published keys and material entries
 
 TEST_CASE("The selection model publishes row keys verbatim", "[PublishSettings]")
 {
-    // A Filament Cooling row mixes a variant-bearing key with a per-slot key, so the row's column
-    // must not be appended to the per-slot key.
+    // A row can mix a variant-bearing key with a per-slot key, so the row's column must not be
+    // appended to the per-slot key.
     const PublishRowId cooling_row =
-        make_publish_row({ "fan_min_speed#3", "fan_cooling_layer_time" }, PublishSection::Material, 0, 3);
+        make_publish_row({ "fan_min_speed#3", "slow_down_min_speed" }, PublishSection::Material, 0, 3);
     const PublishRowId printer_row = make_publish_row({ "nozzle_temperature#3" }, PublishSection::Printer, -1, 3);
     const std::vector<PublishRowId> rows{ cooling_row, printer_row };
 
@@ -976,7 +987,7 @@ TEST_CASE("The selection model publishes row keys verbatim", "[PublishSettings]"
 
     const std::vector<PublishedMaterialEntry> entries = selection.material_entries(rows);
     REQUIRE(entries.size() == 1);
-    CHECK(entries[0].keys == std::vector<std::string>{ "fan_min_speed#3", "fan_cooling_layer_time" });
+    CHECK(entries[0].keys == std::vector<std::string>{ "fan_min_speed#3", "slow_down_min_speed" });
 
     CHECK(selection.published_keys(rows) == std::vector<std::string>{ "nozzle_temperature#3" });
 }

@@ -1514,6 +1514,118 @@ TEST_CASE("A user filament synced to the cloud and back keeps its values and uns
     }
 }
 
+TEST_CASE("A user filament keeps its columns per nozzle size when it is stored and loaded", "[Preset][Bundle]")
+{
+    const std::string high_flow = "Direct Drive High Flow";
+    struct Layout { const char *label; std::vector<double> parent; std::vector<double> child; const char *parent_temps; const char *child_temps; };
+    // The child's 225 is the parent's value at the same index in the reordered layout, but not for the same size.
+    const Layout layout = GENERATE_COPY(Layout{"added to a parent without sizes", {0.}, {0., 0.6}, "220", "220,230"},
+                                        Layout{"as in the parent", {0.4, 0.6}, {0.4, 0.6}, "220,230", "220,235"},
+                                        Layout{"in another order", {0.4, 0.6}, {0.6, 0.4}, "225,230", "225,230"},
+                                        Layout{"removed", {0.4, 0.6}, {0.}, "220,230", "215"});
+    CAPTURE(layout.label);
+
+    auto make_collection = [] {
+        return std::make_unique<PresetCollection>(Preset::TYPE_FILAMENT, Preset::filament_options(),
+                                                  static_cast<const PrintRegionConfig &>(FullPrintConfig::defaults()));
+    };
+    auto set_values = [&](DynamicPrintConfig &config, const std::vector<double> &sizes, const char *temps) {
+        config.set_key_value("filament_extruder_variant", new ConfigOptionStrings(std::vector<std::string>(sizes.size(), high_flow)));
+        config.set_key_value("filament_extruder_diameter", new ConfigOptionFloats(sizes));
+        config.set_deserialize_strict("nozzle_temperature", temps);
+        extend_default_config_length(config, false, {});
+    };
+    auto add_parent = [&](PresetCollection &coll) {
+        Preset &parent = add_inmemory_preset(coll, "Parent Filament");
+        set_values(parent.config, layout.parent, layout.parent_temps);
+        parent.is_system  = true;
+        parent.setting_id = "parent-id";
+    };
+
+    auto local = make_collection();
+    add_parent(*local);
+    Preset &child = add_inmemory_preset(*local, "User Filament", "Parent Filament");
+    set_values(child.config, layout.child, layout.child_temps);
+    child.version = Semver(1, 0, 0);
+
+    auto check_loaded = [&](const Preset *loaded) {
+        REQUIRE(loaded != nullptr);
+        CHECK(loaded->config.opt_serialize("nozzle_temperature") == layout.child_temps);
+        CHECK(loaded->config.filament_column_diameters() == layout.child);
+    };
+
+    SECTION("in a project") {
+        const std::unique_ptr<Preset> stored(local->get_preset_differed_for_save(child));
+        REQUIRE(stored != nullptr);
+        stored->is_project_embedded = true;
+        auto                       other = make_collection();
+        PresetsConfigSubstitutions substitutions;
+        add_parent(*other);
+        std::vector<Preset *> project_presets{stored.get()};
+        other->load_project_embedded_presets(project_presets, PRESET_FILAMENT_NAME, substitutions, ForwardCompatibilitySubstitutionRule::Disable);
+        check_loaded(other->find_preset("User Filament"));
+    }
+    SECTION("in the cloud") {
+        std::map<std::string, std::string> uploaded;
+        REQUIRE(local->get_differed_values_to_update(child, uploaded) == 0);
+        uploaded[BBL_JSON_KEY_SETTING_ID] = "child-id";
+        uploaded[BBL_JSON_KEY_USER_ID]    = "user";
+        auto                       other = make_collection();
+        PresetsConfigSubstitutions substitutions;
+        add_parent(*other);
+        REQUIRE(other->load_user_preset("User Filament", uploaded, substitutions, ForwardCompatibilitySubstitutionRule::Disable));
+        check_loaded(other->find_preset("User Filament"));
+    }
+}
+
+TEST_CASE("A project lists only the changed values of a filament with nozzle sizes", "[Preset][Bundle]")
+{
+    PresetBundle bundle;
+    auto set_values = [](Preset &preset, const std::vector<double> &sizes, const char *temps, const char *speeds) {
+        preset.config.set_key_value("filament_extruder_variant", new ConfigOptionStrings(std::vector<std::string>(sizes.size(), "Direct Drive High Flow")));
+        preset.config.set_key_value("filament_extruder_diameter", new ConfigOptionFloats(sizes));
+        preset.config.set_deserialize_strict("nozzle_temperature", temps);
+        preset.config.set_deserialize_strict("filament_max_volumetric_speed", speeds);
+        extend_default_config_length(preset.config, false, {});
+    };
+    Preset &parent = add_inmemory_preset(bundle.filaments, "Parent Filament");
+    set_values(parent, {0.}, "220", "20");
+    parent.is_system = true;
+    set_values(add_inmemory_preset(bundle.filaments, "User Filament", "Parent Filament"), {0.4, 0.6}, "220,230", "20,20");
+    REQUIRE(bundle.filaments.select_preset_by_name("User Filament", true));
+
+    const size_t filament_count = GENERATE(1, 2);
+    CAPTURE(filament_count);
+    bundle.set_num_filaments(unsigned(filament_count));
+    bundle.filament_presets.assign(filament_count, "User Filament");
+    const DynamicPrintConfig config = bundle.full_config();
+
+    const auto *different = config.option<ConfigOptionStrings>("different_settings_to_system");
+    REQUIRE(different != nullptr);
+    REQUIRE(different->size() == filament_count + 2); // the process first, the printer last
+    for (size_t i = 1; i <= filament_count; ++i) {
+        const std::set<std::string> keys = PresetBundle::project_different_keys(different->values[i]);
+        CHECK(keys.count("nozzle_temperature") == 1);
+        CHECK(keys.count("filament_extruder_diameter") == 1);
+        CHECK(keys.count("filament_max_volumetric_speed") == 0);
+        CHECK(keys.count("pressure_advance") == 0);
+    }
+}
+
+TEST_CASE("A filament without nozzle sizes is stored without the size key", "[Preset][Bundle]")
+{
+    DynamicPrintConfig parent;
+    parent.set_key_value("filament_extruder_variant", new ConfigOptionStrings({"Direct Drive Standard", "Direct Drive High Flow"}));
+    parent.set_key_value("filament_extruder_diameter", new ConfigOptionFloats({0., 0.}));
+    DynamicPrintConfig child;
+    child.set_key_value("filament_extruder_variant", new ConfigOptionStrings({"Direct Drive Standard"}));
+    child.set_key_value("filament_extruder_diameter", new ConfigOptionFloats({0.}));
+
+    const std::vector<std::string> options = Preset::get_options_to_store(Preset::TYPE_FILAMENT, child, parent);
+    CHECK(std::find(options.begin(), options.end(), "filament_extruder_variant") != options.end());
+    CHECK(std::find(options.begin(), options.end(), "filament_extruder_diameter") == options.end());
+}
+
 TEST_CASE("A project filament storing one value for a per-variant key applies it to every variant", "[Preset][Bundle][Regression]")
 {
     PresetCollection filaments(Preset::TYPE_FILAMENT, Preset::filament_options(),
@@ -9377,6 +9489,13 @@ TEST_CASE("A filament's variant index follows the extruder type and nozzle volum
     CHECK(PresetBundle::get_filament_variant_index(filament, printer, 1, nvtStandard) == 2);
     // the filament defines no Bowden High Flow variant
     CHECK(PresetBundle::get_filament_variant_index(filament, printer, 1, nvtHighFlow) == 0);
+
+    // columns for nozzle sizes
+    filament.option<ConfigOptionStrings>("filament_extruder_variant")->values = {"Direct Drive Standard", "Direct Drive Standard", "Bowden Standard"};
+    filament.option<ConfigOptionFloats>("filament_extruder_diameter", true)->values = {0., 0.6, 0.};
+    printer.option<ConfigOptionFloats>("nozzle_diameter", true)->values = {0.6, 0.4};
+    CHECK(PresetBundle::get_filament_variant_index(filament, printer, 0, nvtStandard) == 1);
+    CHECK(PresetBundle::get_filament_variant_index(filament, printer, 1, nvtStandard) == 2);
 }
 
 TEST_CASE("A user preset saved over by another instance while its directory loads is read again under the lock", "[Preset][Bundle][InstanceLock]")

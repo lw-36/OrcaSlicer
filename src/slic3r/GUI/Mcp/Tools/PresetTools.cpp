@@ -686,6 +686,13 @@ std::pair<std::vector<int>, std::vector<int>> printer_extruders()
     return {types != nullptr ? types->values : std::vector<int>(), volumes != nullptr ? volumes->values : std::vector<int>()};
 }
 
+// The nozzle diameter of each of the printer's extruders. UI thread.
+std::vector<double> printer_nozzle_diameters()
+{
+    const auto* nozzles = wxGetApp().preset_bundle->printers.get_edited_preset().config.option<ConfigOptionFloats>("nozzle_diameter");
+    return nozzles != nullptr ? nozzles->values : std::vector<double>();
+}
+
 // settings_set's extruders_count, set alone (settings_request_error()): what a change of the Extruders field of the
 // Printer settings does (TabPrinter::change_extruders_count()). `before` is the printer's settings before it. UI thread.
 json set_extruders_count(const json& args, const DynamicPrintConfig& before)
@@ -1297,7 +1304,7 @@ json settings_pages(const std::map<std::string, std::string>& places, const std:
 }
 
 json variant_entries(const std::string& key, const DynamicPrintConfig& config, const std::vector<int>& extruder_types,
-                     const std::vector<int>& nozzle_volume_types)
+                     const std::vector<int>& nozzle_volume_types, const std::vector<double>& nozzle_diameters)
 {
     const auto* values = dynamic_cast<const ConfigOptionVectorBase*>(config.option(key));
     if (values == nullptr || values->size() < 2)
@@ -1329,11 +1336,17 @@ json variant_entries(const std::string& key, const DynamicPrintConfig& config, c
     }
     const auto* ids      = id_key.empty() ? nullptr : config.option<ConfigOptionInts>(id_key);
     const auto* variants = config.option<ConfigOptionStrings>(variant_key);
+    // The nozzle size each entry of a filament is for, when it has entries for several.
+    const std::vector<double> sizes = variant_key == "filament_extruder_variant" && config.has_filament_column_diameters() ?
+                                          config.filament_column_diameters() :
+                                          std::vector<double>();
     for (std::size_t i = 0; i < values->size(); ++i) {
         const std::size_t v    = i / stride;
         std::string       name = variants != nullptr && v < variants->size() ? variants->values[v] : "entry " + std::to_string(i);
         if (extruder_types.size() > 1 && ids != nullptr && v < ids->size())
             name = "extruder " + std::to_string(ids->values[v]) + ": " + name;
+        if (v < sizes.size())
+            name += sizes[v] > 0. ? ", " + float_to_string_decimal_point(sizes[v]) + " mm nozzle" : ", other nozzle sizes";
         if (stride == 2)
             name += i % stride == 0 ? " (normal mode)" : " (silent mode)";
         names.push_back(std::move(name));
@@ -1342,19 +1355,21 @@ json variant_entries(const std::string& key, const DynamicPrintConfig& config, c
     json active = json::array();
     for (std::size_t e = 0; e < extruder_types.size(); ++e) {
         const auto volume = e < nozzle_volume_types.size() ? NozzleVolumeType(nozzle_volume_types[e]) : nvtStandard;
-        const int  index  = config.get_index_for_extruder(int(e + 1), id_key, ExtruderType(extruder_types[e]), volume, variant_key, stride);
+        const int  index  = config.get_index_for_extruder(int(e + 1), id_key, ExtruderType(extruder_types[e]), volume, variant_key, stride,
+                                                          e < nozzle_diameters.size() ? nozzle_diameters[e] : 0.);
         active.push_back(index >= 0 && index < int(values->size()) ? json(index) : json());
     }
     return {{"variants", std::move(names)}, {"active", std::move(active)}};
 }
 
 std::string preset_setting_value(const std::string& key, const json& value, const DynamicPrintConfig& config,
-                                 const std::vector<int>& extruder_types, const std::vector<int>& nozzle_volume_types)
+                                 const std::vector<int>& extruder_types, const std::vector<int>& nozzle_volume_types,
+                                 const std::vector<double>& nozzle_diameters)
 {
     const auto* current = dynamic_cast<const ConfigOptionVectorBase*>(config.option(key));
     // "0 = Direct Drive Standard (in use), 1 = Direct Drive High Flow", and the same as details.
     const auto entries = [&](json& details) {
-        details = variant_entries(key, config, extruder_types, nozzle_volume_types);
+        details = variant_entries(key, config, extruder_types, nozzle_volume_types, nozzle_diameters);
         if (details.is_null())
             return std::string();
         const json  active = details.value("active", json::array());
@@ -1905,7 +1920,7 @@ json read_target(const json& args, const ConfigTarget& t, bool listing)
             if (project_key_read_only(key))
                 item["meta"]["read_only"] = true;
         } else if (t.object == nullptr) {
-            if (json v = variant_entries(key, *t.config, extruders.first, extruders.second); !v.is_null())
+            if (json v = variant_entries(key, *t.config, extruders.first, extruders.second, printer_nozzle_diameters()); !v.is_null())
                 item["meta"].update(v);
         }
     };
@@ -2500,7 +2515,7 @@ void register_preset_tools(CommandCatalog& catalog)
                     } else if (it.value().is_null()) {
                         removals.push_back(it.key());
                     } else if (t.object == nullptr) {
-                        values.emplace_back(it.key(), preset_setting_value(it.key(), it.value(), basis, extruders.first, extruders.second));
+                        values.emplace_back(it.key(), preset_setting_value(it.key(), it.value(), basis, extruders.first, extruders.second, printer_nozzle_diameters()));
                     } else if (it.value().is_object()) {
                         throw ToolFailure("{\"index\", \"value\"} sets one entry of a preset's setting; an override takes the whole value");
                     } else {

@@ -447,9 +447,10 @@ nlohmann::json settings_pages(const std::map<std::string, std::string>& places, 
 // For a per-variant or per-extruder vector `key` of a preset's `config` that has more than one entry:
 // {"variants": [what each entry is for], "active": [the entry each extruder prints with, extruder 1
 // first]}; a per-extruder key has no "active", since each extruder uses its own entry. `extruder_types`
-// and `nozzle_volume_types` are the printer's and the project's, one per extruder. Null for any other key.
+// and `nozzle_volume_types` are the printer's and the project's, one per extruder; `nozzle_diameters`, the printer's, picks
+// among a filament's entries for different nozzle sizes. Null for any other key.
 nlohmann::json variant_entries(const std::string& key, const DynamicPrintConfig& config, const std::vector<int>& extruder_types,
-                               const std::vector<int>& nozzle_volume_types);
+                               const std::vector<int>& nozzle_volume_types, const std::vector<double>& nozzle_diameters = {});
 
 // The serialized value settings_set writes for `key` of the preset whose config is `config`: `value`
 // itself, or for {"index": i, "value": v} the whole vector with entry i replaced, as editing one variant
@@ -457,7 +458,8 @@ nlohmann::json variant_entries(const std::string& key, const DynamicPrintConfig&
 // entries than a per-variant or per-extruder vector of several (a scalar would collapse it), and for a
 // bad index or entry.
 std::string preset_setting_value(const std::string& key, const nlohmann::json& value, const DynamicPrintConfig& config,
-                                 const std::vector<int>& extruder_types, const std::vector<int>& nozzle_volume_types);
+                                 const std::vector<int>& extruder_types, const std::vector<int>& nozzle_volume_types,
+                                 const std::vector<double>& nozzle_diameters = {});
 
 // The settings among `keys` that differ between two presets of one type, as the Compare presets dialog
 // finds them: [{key, value, other}], or with "index" for one entry of a printer or filament vector.

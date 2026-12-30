@@ -132,7 +132,7 @@ const std::set<std::string>& publish_material_identity_keys()
 {
     static const std::set<std::string> keys = {
         "filament_colour", "filament_type", "filament_vendor", "filament_ids",
-        "filament_self_index", "filament_extruder_variant", "filament_diameter",
+        "filament_self_index", "filament_extruder_variant", "filament_extruder_diameter", "filament_diameter",
     };
     return keys;
 }

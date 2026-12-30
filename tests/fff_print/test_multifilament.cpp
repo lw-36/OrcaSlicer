@@ -2155,8 +2155,8 @@ TEST_CASE("Each filament cools with the fan speeds of its extruder variant", "[M
             { "nozzle_temperature_range_high",  "240,260,280" },
             { "auxiliary_fan",                  1 },
             { "reduce_fan_stop_start_freq",     "1,1" },
-            { "slow_down_layer_time",           fast_layers ? "1000,1000" : "0,0" },
-            { "fan_cooling_layer_time",         fast_layers ? "1000,1000" : "0,0" },
+            { "slow_down_layer_time",           fast_layers ? "1000,1000,1000" : "0,0,0" },
+            { "fan_cooling_layer_time",         fast_layers ? "1000,1000,1000" : "0,0,0" },
             { "slow_down_for_layer_cooling",    "0,0" },
             { "enable_overhang_bridge_fan",     "0,0" },
             { "sparse_infill_filament_id",      filament },
@@ -2178,6 +2178,45 @@ TEST_CASE("Each filament cools with the fan speeds of its extruder variant", "[M
         CHECK(fan_speeds(gcode, "M106 P2 S") == std::set<int>{ additional_fan_speed });
         CHECK(gcode.find("; start range high " + std::to_string(range_high) + "\n") != std::string::npos);
     }
+}
+
+// Each case gives only the value of the column in use a layer time every layer is shorter than, so a value taken by
+// filament number or from another column leaves the fan at its minimum.
+TEST_CASE("Each filament cools with the layer times of its nozzle size", "[MultiFilament]")
+{
+    const int  filament  = GENERATE(1, 2);
+    const bool full_time = GENERATE(false, true);
+    CAPTURE(filament, full_time);
+    // Columns: filament 1 for 0.4 mm, filament 1 for 0.6 mm, filament 2 for any size. The nozzle is 0.6 mm.
+    const std::string times = !full_time ? (filament == 1 ? "1000,0,1000" : "1000,1000,0") : (filament == 1 ? "0,1000,0" : "0,0,1000");
+    DynamicPrintConfig config = multifilament_config(2, {
+        { "nozzle_diameter",             "0.6" },
+        { "extruder_variant_list",       "Direct Drive Standard" },
+        { "filament_extruder_variant",   "Direct Drive Standard;Direct Drive Standard;Direct Drive Standard" },
+        { "filament_extruder_diameter",  "0.4,0.6,0" },
+        { "filament_self_index",         "1,1,2" },
+        { "fan_min_speed",               "20,20,20" },
+        { "fan_max_speed",               "80,80,80" },
+        { "reduce_fan_stop_start_freq",  "1,1" },
+        { "slow_down_layer_time",        times },
+        { "fan_cooling_layer_time",      times },
+        { "slow_down_for_layer_cooling", "0,0" },
+        { "enable_overhang_bridge_fan",  "0,0" },
+        { "sparse_infill_filament_id",   filament },
+        { "internal_solid_filament_id",  filament },
+        { "top_surface_filament_id",     filament },
+        { "bottom_surface_filament_id",  filament },
+        { "outer_wall_filament_id",      filament },
+        { "inner_wall_filament_id",      filament },
+        { "enable_prime_tower",          0 },
+        { "skirt_loops",                 0 },
+        { "brim_type",                   "no_brim" },
+        { "machine_start_gcode",         "; layer time {slow_down_layer_time[initial_extruder]}" },
+    });
+    const std::string gcode = slice({ cube(20) }, config);
+
+    CHECK(fan_speeds(gcode, "M106 S") == std::set<int>{ full_time ? 80 : 20 });
+    CHECK(gcode.find(full_time ? "; layer time 1000\n" : "; layer time 0\n") != std::string::npos);
 }
 
 // An object moved onto a second filament makes the plate need a prime tower, and moving it back

@@ -978,6 +978,46 @@ int find_variant_index(const std::string& variant, int variant_id_1based, const 
     return -1;
 }
 
+// The extruder type a variant string starts with, e.g. "Direct Drive".
+static std::string variant_drive(const std::string& variant)
+{
+    for (const std::string& drive : s_keys_names_ExtruderType)
+        if (boost::starts_with(variant, drive + " "))
+            return drive;
+    return variant;
+}
+
+int find_filament_column(const std::string& variant, double nozzle_diameter, int filament_id_1based,
+                         const std::vector<std::string>& variants, const std::vector<double>& diameters, const std::vector<int>& ids)
+{
+    if (nozzle_diameter <= 0. || std::all_of(diameters.begin(), diameters.end(), [](double diameter) { return diameter <= 0.; }))
+        return find_variant_index(variant, filament_id_1based, variants, ids);
+
+    int                    best = -1;
+    std::pair<int, double> best_rank; // the rule, then the distance in size
+    for (int column = 0; column < int(variants.size()); ++column) {
+        if (filament_id_1based >= 0 && !ids.empty() && (column >= int(ids.size()) || ids[column] != filament_id_1based))
+            continue;
+        const double diameter     = column < int(diameters.size()) ? diameters[column] : 0.;
+        const bool   same_variant = variants[column] == variant;
+        const bool   same_size    = diameter > 0. && std::abs(diameter - nozzle_diameter) < EPSILON;
+        std::pair<int, double> rank{5, 0.};
+        if (same_variant && same_size)
+            rank.first = 0;
+        else if (same_variant && diameter <= 0.)
+            rank.first = 1;
+        else if (same_size && variant_drive(variants[column]) == variant_drive(variant))
+            rank.first = 2;
+        else if (same_variant)
+            rank = {diameter < nozzle_diameter ? 3 : 4, std::abs(diameter - nozzle_diameter)};
+        if (best < 0 || rank < best_rank) {
+            best      = column;
+            best_rank = rank;
+        }
+    }
+    return best;
+}
+
 std::vector<int> map_variant_indices(const std::vector<std::string>& variants, const std::vector<int>& ids,
                                      const std::vector<std::string>& from_variants, const std::vector<int>& from_ids)
 {
@@ -1367,6 +1407,46 @@ std::set<NozzleVolumeType> get_extruder_supported_nozzle_volume_types(const Dyna
             supported_types.insert(volume_type);
     }
     return supported_types;
+}
+
+std::optional<NozzleVolumeType> get_extruder_fixed_flow(const DynamicPrintConfig &printer_config, int extruder_id)
+{
+    const std::set<NozzleVolumeType> types = get_extruder_supported_nozzle_volume_types(printer_config, extruder_id);
+    if (types.size() != 1 || (*types.begin() != nvtStandard && *types.begin() != nvtHighFlow))
+        return std::nullopt;
+    return *types.begin();
+}
+
+bool set_extruder_fixed_flow(DynamicPrintConfig &printer_config, int extruder_id, NozzleVolumeType flow)
+{
+    if (!get_extruder_fixed_flow(printer_config, extruder_id))
+        return false;
+    const auto type = ExtruderType(printer_config.option<ConfigOptionEnumsGeneric>("extruder_type")->values[extruder_id]);
+    printer_config.option<ConfigOptionStrings>("extruder_variant_list")->values[extruder_id] = get_extruder_variant_string(type, flow);
+    // One value may stand for every extruder.
+    std::vector<int> defaults = get_default_nozzle_volume_types_per_extruder(printer_config);
+    if (extruder_id < int(defaults.size())) {
+        defaults[extruder_id] = int(flow);
+        printer_config.option<ConfigOptionEnumsGeneric>("default_nozzle_volume_type", true)->values = std::move(defaults);
+    }
+    name_single_variant_columns(printer_config);
+    return true;
+}
+
+void name_single_variant_columns(DynamicPrintConfig &printer_config)
+{
+    const auto *list    = printer_config.option<ConfigOptionStrings>("extruder_variant_list");
+    const auto *ids     = printer_config.option<ConfigOptionInts>("printer_extruder_id");
+    auto       *columns = printer_config.option<ConfigOptionStrings>("printer_extruder_variant");
+    if (list == nullptr || ids == nullptr || columns == nullptr || ids->size() != columns->size())
+        return;
+    for (size_t extruder = 0; extruder < list->size(); ++extruder) {
+        const std::string &variant = list->values[extruder];
+        const int          id      = int(extruder) + 1;
+        if (variant.empty() || variant.find(',') != std::string::npos || std::count(ids->values.begin(), ids->values.end(), id) != 1)
+            continue;
+        columns->values[std::find(ids->values.begin(), ids->values.end(), id) - ids->values.begin()] = variant;
+    }
 }
 
 std::string get_nozzle_volume_type_string(NozzleVolumeType nozzle_volume_type)
@@ -7587,6 +7667,13 @@ void PrintConfigDef::init_fff_params()
     def->set_default_value(new ConfigOptionStrings { "Direct Drive Standard" });
     def->cli = ConfigOptionDef::nocli;
 
+    def = this->add("filament_extruder_diameter", coFloats);
+    // internal use only, don't need translation
+    def->label = "Filament's nozzle diameter";
+    def->tooltip = "The nozzle diameter each of the filament's variants is for, 0 for any.";
+    def->set_default_value(new ConfigOptionFloats { 0. });
+    def->cli = ConfigOptionDef::nocli;
+
     def = this->add("filament_self_index", coInts);
     // internal use only, don't need translation
     def->label = "Filament self index";
@@ -11528,6 +11615,7 @@ std::set<std::string> filament_options_with_variant = {
     "filament_preheat_temperature_delta",
     //"filament_extruder_id",
     "filament_extruder_variant",
+    "filament_extruder_diameter",
     "filament_retraction_length",
     "filament_z_hop",
     "filament_z_hop_types",
@@ -11570,9 +11658,12 @@ std::set<std::string> filament_options_with_variant = {
     "adaptive_pressure_advance_model",
     "adaptive_pressure_advance_overhangs",
     "adaptive_pressure_advance_bridges",
-    // Orca: cooling fans, multi-tool ramming and recommended nozzle temperature range
+    // Orca: cooling, multi-tool ramming and recommended nozzle temperature range
     "fan_min_speed",
     "fan_max_speed",
+    "fan_cooling_layer_time",
+    "slow_down_layer_time",
+    "overhang_fan_speed",
     "additional_cooling_fan_speed",
     "filament_minimal_purge_on_wipe_tower",
     "filament_multitool_ramming",
@@ -12154,7 +12245,8 @@ bool DynamicPrintConfig::support_different_extruders(int& extruder_count) const
     return (variant_set.size() > 1);
 }
 
-int DynamicPrintConfig::get_index_for_extruder(int extruder_or_filament_id, std::string id_name, ExtruderType extruder_type, NozzleVolumeType nozzle_volume_type, std::string variant_name, unsigned int stride) const
+int DynamicPrintConfig::get_index_for_extruder(int extruder_or_filament_id, std::string id_name, ExtruderType extruder_type, NozzleVolumeType nozzle_volume_type, std::string variant_name, unsigned int stride,
+                                               double nozzle_diameter) const
 {
     int ret = -1;
 
@@ -12188,6 +12280,11 @@ int DynamicPrintConfig::get_index_for_extruder(int extruder_or_filament_id, std:
         if (nozzle_volume_type == nvtHybrid)
             nozzle_volume_type = nvtStandard;
         std::string extruder_variant = get_extruder_variant_string(extruder_type, nozzle_volume_type);
+        if (variant_name == "filament_extruder_variant" && nozzle_diameter > 0. && this->has_filament_column_diameters()) {
+            const int column = find_filament_column(extruder_variant, nozzle_diameter, extruder_or_filament_id, variant_opt->values,
+                                                    this->filament_column_diameters(), id_opt ? id_opt->values : std::vector<int>());
+            return column < 0 ? -1 : column * int(stride);
+        }
         for (int index = 0; index < v_size; index++)
         {
             const std::string variant = variant_opt->get_at(index);
@@ -12208,6 +12305,65 @@ int DynamicPrintConfig::get_index_for_extruder(int extruder_or_filament_id, std:
         }
     }
     return ret;
+}
+
+// The diameter of the nozzle an extruder (1-based) has, 0 when the config does not say.
+static double extruder_nozzle_diameter(const DynamicPrintConfig &printer_config, int extruder_id)
+{
+    const auto *diameters = printer_config.option<ConfigOptionFloats>("nozzle_diameter");
+    return diameters == nullptr || diameters->empty() ? 0. : diameters->get_at(size_t(std::max(extruder_id, 1) - 1));
+}
+
+std::vector<double> DynamicPrintConfig::filament_column_diameters() const
+{
+    const auto         *variants  = this->option<ConfigOptionStrings>("filament_extruder_variant");
+    const auto         *diameters = this->option<ConfigOptionFloats>("filament_extruder_diameter");
+    std::vector<double> sizes     = diameters ? diameters->values : std::vector<double>();
+    sizes.resize(variants ? variants->size() : 0, 0.);
+    return sizes;
+}
+
+bool DynamicPrintConfig::has_filament_column_diameters() const
+{
+    const auto *diameters = this->option<ConfigOptionFloats>("filament_extruder_diameter");
+    return diameters != nullptr && std::any_of(diameters->values.begin(), diameters->values.end(), [](double diameter) { return diameter > 0.; });
+}
+
+void DynamicPrintConfig::select_filament_columns(const std::vector<int>& source_columns)
+{
+    if (source_columns.empty())
+        return;
+    // Read before the loop, which may change the variants first.
+    const std::vector<double> diameters = this->filament_column_diameters();
+    this->option<ConfigOptionFloats>("filament_extruder_diameter", true)->values = diameters.empty() ? std::vector<double>{0.} : diameters;
+    for (const std::string &key : filament_options_with_variant) {
+        auto *values = dynamic_cast<ConfigOptionVectorBase *>(this->option(key));
+        if (values == nullptr || values->empty())
+            continue;
+        const std::unique_ptr<ConfigOption> source(values->clone());
+        values->resize(source_columns.size());
+        for (size_t column = 0; column < source_columns.size(); ++column)
+            values->set_at(source.get(), column, size_t(std::max(source_columns[column], 0)));
+    }
+}
+
+void DynamicPrintConfig::adopt_filament_columns(const DynamicPrintConfig& layout)
+{
+    const auto *variants = this->option<ConfigOptionStrings>("filament_extruder_variant");
+    const auto *wanted   = layout.option<ConfigOptionStrings>("filament_extruder_variant");
+    if (variants == nullptr || wanted == nullptr || wanted->empty())
+        return;
+    const std::vector<std::string> wanted_variants  = wanted->values;
+    const std::vector<double>      wanted_diameters = layout.filament_column_diameters();
+    const std::vector<double>      diameters        = this->filament_column_diameters();
+    if (variants->values == wanted_variants && diameters == wanted_diameters)
+        return;
+    std::vector<int> source_columns(wanted_variants.size());
+    for (size_t column = 0; column < wanted_variants.size(); ++column)
+        source_columns[column] = find_filament_column(wanted_variants[column], wanted_diameters[column], -1, variants->values, diameters, {});
+    this->select_filament_columns(source_columns);
+    this->option<ConfigOptionStrings>("filament_extruder_variant")->values = wanted_variants;
+    this->option<ConfigOptionFloats>("filament_extruder_diameter")->values = wanted_diameters;
 }
 
 //only used for cli
@@ -13115,7 +13271,8 @@ std::vector<int> DynamicPrintConfig::update_values_to_printer_extruders(DynamicP
         }
 
         //variant index
-        variant_index[0] = get_index_for_extruder(extruder_id, id_name, extruder_type, nozzle_volume_type, variant_name);
+        variant_index[0] = get_index_for_extruder(extruder_id, id_name, extruder_type, nozzle_volume_type, variant_name, 1,
+                                                  extruder_nozzle_diameter(printer_config, int(extruder_id)));
 
         if (variant_index[0] < 0) {
             BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << boost::format(", Line %1%: could not found extruder_type %2%, nozzle_volume_type %3%, for filament")
@@ -13358,7 +13515,8 @@ void DynamicPrintConfig::update_values_to_printer_extruders_for_multiple_filamen
             }
 
             //variant index
-            variant_index[f_index] = get_index_for_extruder(f_index+1, id_name, extruder_type, nozzle_volume_type, variant_name);
+            variant_index[f_index] = get_index_for_extruder(f_index+1, id_name, extruder_type, nozzle_volume_type, variant_name, 1,
+                                                            extruder_nozzle_diameter(printer_config, filament_maps[f_index]));
             if (variant_index[f_index] < 0) {
                 // Orca: a filament need not define every extruder variant (a Direct Drive filament on a
                 // Bowden printer), so this is not an invalid state: the filament's first variant is used.
@@ -13460,7 +13618,8 @@ void DynamicPrintConfig::update_filament_config_values_for_multiple_extruders(Dy
     }
 
     auto resolve_slot = [&](int f_index, ExtruderType extruder_type, NozzleVolumeType nozzle_volume_type, int extruder_id_1based) {
-        int param_index = get_index_for_extruder(f_index + 1, id_name, extruder_type, nozzle_volume_type, variant_name);
+        int param_index = get_index_for_extruder(f_index + 1, id_name, extruder_type, nozzle_volume_type, variant_name, 1,
+                                                 extruder_nozzle_diameter(printer_config, extruder_id_1based));
         if (param_index < 0) {
             BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << boost::format(", Line %1%: could not found extruder_type %2%, nozzle_volume_type %3%, filament_index %4%, extruder index %5%")
                 %__LINE__ %s_keys_names_ExtruderType[extruder_type] % s_keys_names_NozzleVolumeType[nozzle_volume_type] % (f_index+1) %extruder_id_1based;
@@ -13594,9 +13753,34 @@ static void log_normalize_legacy_vector_size(const char *fn, const std::string &
 }
 } // namespace
 
+// For every column of a filament config, the column of another one it takes its values from.
+static std::vector<int> map_filament_columns(const DynamicPrintConfig &config, const DynamicPrintConfig &from)
+{
+    const std::vector<std::string> &variants       = config.option<ConfigOptionStrings>("filament_extruder_variant")->values;
+    const std::vector<std::string> &from_variants  = from.option<ConfigOptionStrings>("filament_extruder_variant")->values;
+    const std::vector<double>       diameters      = config.filament_column_diameters();
+    const std::vector<double>       from_diameters = from.filament_column_diameters();
+    std::vector<int>                columns(variants.size());
+    for (size_t column = 0; column < variants.size(); ++column)
+        columns[column] = find_filament_column(variants[column], diameters[column], -1, from_variants, from_diameters, {});
+    return columns;
+}
+
 void DynamicPrintConfig::update_non_diff_values_to_base_config(DynamicPrintConfig& new_config, const t_config_option_keys& keys, const std::set<std::string>& different_keys,
     std::string extruder_id_name, std::string extruder_variant_name, std::set<std::string>& key_set1, std::set<std::string>& key_set2)
 {
+    const bool filament_columns = extruder_variant_name == "filament_extruder_variant";
+    // The nozzle sizes the user gave the filament are its own layout: bring the base's values onto it.
+    if (filament_columns && different_keys.count("filament_extruder_diameter") > 0 && new_config.has(extruder_variant_name) &&
+        (this->has_filament_column_diameters() || new_config.has_filament_column_diameters())) {
+        DynamicPrintConfig base = new_config;
+        base.adopt_filament_columns(*this);
+        std::set<std::string> different_values = different_keys;
+        different_values.erase("filament_extruder_diameter");
+        this->update_non_diff_values_to_base_config(base, keys, different_values, extruder_id_name, extruder_variant_name, key_set1, key_set2);
+        return;
+    }
+
     std::vector<int> cur_extruder_ids, target_extruder_ids, variant_index;
     std::vector<std::string> cur_extruder_variants, target_extruder_variants;
 
@@ -13638,7 +13822,8 @@ void DynamicPrintConfig::update_non_diff_values_to_base_config(DynamicPrintConfi
              %extruder_variant_name %target_variant_count %extruder_id_name %target_extruder_ids.size();
     }
     else {
-        variant_index = map_variant_indices(target_extruder_variants, target_extruder_ids, cur_extruder_variants, cur_extruder_ids);
+        variant_index = filament_columns ? map_filament_columns(new_config, *this) :
+                                           map_variant_indices(target_extruder_variants, target_extruder_ids, cur_extruder_variants, cur_extruder_ids);
     }
 
     for (auto& opt : keys) {
@@ -13721,11 +13906,21 @@ void DynamicPrintConfig::update_non_diff_values_to_base_config(DynamicPrintConfi
             }
         }
     }
+    // The columns above are the base's, whose extruders may take another nozzle flow type.
+    if (extruder_variant_name == "printer_extruder_variant")
+        name_single_variant_columns(*this);
     return;
 }
 
 void DynamicPrintConfig::update_diff_values_to_child_config(DynamicPrintConfig& new_config, std::string extruder_id_name, std::string extruder_variant_name, std::set<std::string>& key_set1, std::set<std::string>& key_set2)
 {
+    const bool filament_columns = extruder_variant_name == "filament_extruder_variant";
+    // A child that says which nozzle sizes its columns are for brings its own columns: start from the parent's values
+    // for them. Without the sizes, the child's columns are matched to the parent's below.
+    if (filament_columns && new_config.has("filament_extruder_diameter") &&
+        (this->has_filament_column_diameters() || new_config.has_filament_column_diameters()))
+        this->adopt_filament_columns(new_config);
+
     std::vector<int> cur_extruder_ids, target_extruder_ids, variant_index;
     std::vector<std::string> cur_extruder_variants, target_extruder_variants;
 
@@ -13768,7 +13963,8 @@ void DynamicPrintConfig::update_diff_values_to_child_config(DynamicPrintConfig& 
              %extruder_variant_name %target_variant_count %extruder_id_name %target_extruder_ids.size();
     }
     else if (cur_variant_count > 0) {
-        variant_index = map_variant_indices(cur_extruder_variants, cur_extruder_ids, target_extruder_variants, target_extruder_ids);
+        variant_index = filament_columns ? map_filament_columns(*this, new_config) :
+                                           map_variant_indices(cur_extruder_variants, cur_extruder_ids, target_extruder_variants, target_extruder_ids);
     }
 
     const t_config_option_keys &keys = new_config.keys();
@@ -13808,6 +14004,9 @@ void DynamicPrintConfig::update_diff_values_to_child_config(DynamicPrintConfig& 
             }
         }
     }
+    // The columns are the parent's, whose extruders may take another nozzle flow type than the child's.
+    if (extruder_variant_name == "printer_extruder_variant" && new_config.has("extruder_variant_list"))
+        name_single_variant_columns(*this);
     return;
 }
 

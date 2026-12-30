@@ -1125,7 +1125,10 @@ void Sidebar::priv::layout_printer(bool isBBL, bool isDual)
 
         // The variant box switches the machine variant. The card below lists the nozzles when there
         // are flow variants to choose or extruders of different diameters; otherwise the box says it all.
-        panel_nozzle_dia->Show(true);
+        // Extruders set to different diameters are no single variant, so the box hides, unless the
+        // variant itself is a mix ("0.4+0.6").
+        const bool mixed_variant = cfg.opt_string("printer_variant").find('+') != std::string::npos;
+        panel_nozzle_dia->Show(!multi_extruder_rows || !mixed_diameters || mixed_variant);
         extruder_single_sizer->Show(has_flow_variant || (multi_extruder_rows && mixed_diameters));
         single_extruder->SetNozzleRowCount(multi_extruder_rows ? size_t(extruder_count) : 1);
     } else {
@@ -6738,7 +6741,8 @@ void Sidebar::apply_prusa_connect_tools(const std::vector<PrusaConnectPrinter> &
     auto diameter_text = [](double diameter) { return from_u8(float_to_string_decimal_point(diameter)); };
     std::vector<std::string> presets(tools_count);
     wxString summary = from_u8(printer->name) + "\n";
-    bool     nozzles_changed = false, other_nozzle = false, standard_flow = false;
+    bool     nozzles_changed = false, other_nozzle = false;
+    std::vector<std::pair<int, NozzleVolumeType>> changed_flows;
     for (size_t i = 0; i < tools_count; ++i) {
         const PrusaConnectTool &tool = printer->tools[i];
         if (tool.nozzle_diameter > 0. && std::abs(tool.nozzle_diameter - diameters[i]) > EPSILON) {
@@ -6746,7 +6750,12 @@ void Sidebar::apply_prusa_connect_tools(const std::vector<PrusaConnectPrinter> &
             nozzles_changed = true;
         }
         other_nozzle |= std::abs(diameters[i] - 0.4) > EPSILON;
-        standard_flow |= !tool.high_flow;
+        // Only an extruder with a fixed flow type stores it in the printer preset.
+        if (const auto fixed_flow = get_extruder_fixed_flow(config, int(i)); fixed_flow && tool.high_flow) {
+            const NozzleVolumeType flow = *tool.high_flow ? nvtHighFlow : nvtStandard;
+            if (flow != *fixed_flow && set_extruder_fixed_flow(config, int(i), flow))
+                changed_flows.emplace_back(int(i), flow);
+        }
 
         wxString filament = _L("empty, the filament stays as it is");
         if (!tool.material.empty()) {
@@ -6757,19 +6766,19 @@ void Sidebar::apply_prusa_connect_tools(const std::vector<PrusaConnectPrinter> &
             filament = preset == nullptr ? format_wxstr(_L("%1%, no matching filament preset or slot"), tool.material) :
                                            from_u8(preset->label(false));
         }
+        const bool high_flow = tool.high_flow.value_or(get_extruder_fixed_flow(config, int(i)) == nvtHighFlow);
         // TRN %1% is the tool's number, %2% the nozzle diameter, %3% the filament
-        summary += "\n" + format_wxstr(_L("Tool %1%: %2% mm nozzle, %3%"), i + 1, diameter_text(diameters[i]), filament);
+        summary += "\n" + format_wxstr(high_flow ? _L("Tool %1%: %2% mm high flow nozzle, %3%") : _L("Tool %1%: %2% mm nozzle, %3%"),
+                                       i + 1, diameter_text(diameters[i]), filament);
     }
     if (other_nozzle)
         summary += "\n\n" + _L("The process presets of this printer are made for 0.4 mm nozzles. Check the line width and layer height for other sizes.");
-    if (standard_flow)
-        summary += "\n\n" + _L("Some nozzles are not high-flow, but the printer preset is made for high-flow nozzles only.");
     summary += "\n\n" + _L("Use these nozzles and filaments?");
     MessageDialog dlg(this, summary, title, wxOK | wxCANCEL | wxICON_QUESTION);
     if (dlg.ShowModal() != wxID_OK)
         return;
 
-    if (nozzles_changed && printer_tab != nullptr) {
+    if ((nozzles_changed || !changed_flows.empty()) && printer_tab != nullptr) {
         std::vector<double> &min_heights = config.option<ConfigOptionFloats>("min_layer_height", true)->values;
         std::vector<double> &max_heights = config.option<ConfigOptionFloats>("max_layer_height", true)->values;
         const std::vector<double> &before = bundle.printers.get_edited_preset().config.option<ConfigOptionFloats>("nozzle_diameter")->values;
@@ -6778,7 +6787,10 @@ void Sidebar::apply_prusa_connect_tools(const std::vector<PrusaConnectPrinter> &
                 std::tie(min_heights[i], max_heights[i]) = prusa_layer_height_limits(diameters[i]);
         printer_tab->load_config(config);
         // What depends on the nozzles follows, as after an edit by hand.
-        printer_tab->on_value_change("nozzle_diameter", diameters.front());
+        for (const auto &[extruder, flow] : changed_flows)
+            static_cast<TabPrinter *>(printer_tab)->set_extruder_volume_type(extruder, flow);
+        if (nozzles_changed)
+            printer_tab->on_value_change("nozzle_diameter", diameters.front());
     }
 
     for (size_t i = 0; i < tools_count; ++i) {

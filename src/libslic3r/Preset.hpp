@@ -418,6 +418,10 @@ public:
     std::string get_current_printer_type(PresetBundle *preset_bundle); // get current preset type
 
     static void get_extruder_names_and_keysets(Type type, std::string& extruder_id_name, std::string& extruder_variant_name, std::set<std::string>** p_key_set1, std::set<std::string>** p_key_set2);
+    // The options to store for a preset with a parent: those that differ from it, and the keys naming the preset's
+    // variant columns. Brings the parent_config of a filament with columns per nozzle size onto the columns of the
+    // preset first, as loading does, so that the values of a column are compared with the parent's for that column.
+    static std::vector<std::string> get_options_to_store(Type type, const DynamicPrintConfig& config, DynamicPrintConfig& parent_config);
     // Config of a preset loaded from a project or config file: the project's values over the type's
     // default preset config, without the print-host keys. When different_settings_list is not empty,
     // every key not listed in it is then refreshed from the base system preset, which find_base returns

@@ -211,6 +211,8 @@ set(lisbslic3r_sources
     FilamentMixer.cpp
     FilamentMixer.hpp
     FilamentMixerModel.hpp
+    FilamentNozzleSizes.cpp
+    FilamentNozzleSizes.hpp
     ColorDecomposeRecipe.cpp
     ColorDecomposeRecipe.hpp
     TexturePainting.hpp

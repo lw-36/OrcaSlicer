@@ -18,7 +18,9 @@
 #include <cassert>
 #include "slic3r/GUI/Field.hpp"
 #include <wx/dcclient.h>
+#include <wx/brush.h>
 #include <wx/dc.h>
+#include <wx/pen.h>
 #include <wx/colour.h>
 #include <cstddef>
 #include <string>
@@ -403,6 +405,12 @@ void OG_CustomCtrl::OnMotion(wxMouseEvent& event)
             if (!suppress_hyperlinks && !line.og_line.label_path.empty())
                 tooltip = OptionsGroup::get_url(line.og_line.label_path) + "\n\n";
             tooltip += line.og_line.label_tooltip;
+            if (const wxString& hint = line_has_multi_extruder_icon(line.og_line) ? opt_group->per_tool_hint : opt_group->shared_hint;
+                !hint.empty()) {
+                if (!line.og_line.label_tooltip.empty())
+                    tooltip += "\n\n";
+                tooltip += hint;
+            }
             if (m_option_state_registry) {
                 std::vector<wxString> reasons;
                 for (const Option& option : line.og_line.get_options()) {
@@ -922,6 +930,11 @@ void OG_CustomCtrl::CtrlLine::render(wxDC& dc, wxCoord h_pos, wxCoord v_pos)
             h_pos += bmp_sz.GetWidth() + ctrl->m_h_gap;
         } else {
             icon_x = std::max(0, row_start - bmp_sz.GetWidth() - ctrl->m_h_gap);
+            // A bar at the left edge, joined between neighbouring rows, tells per-tool rows from shared ones at a glance.
+            const wxColour bar_color = StateColor::darkModeColorFor("#009688");
+            wxDCPenChanger   pen(dc, wxPen(bar_color));
+            wxDCBrushChanger brush(dc, wxBrush(bar_color));
+            dc.DrawRectangle(0, v_pos, ctrl->FromDIP(3), height);
         }
         dc.DrawBitmap(bmp, icon_x, icon_y, true);
     }
