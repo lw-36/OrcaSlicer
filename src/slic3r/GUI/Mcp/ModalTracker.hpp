@@ -1,5 +1,6 @@
 #pragma once
 
+#include <boost/regex.hpp>
 #include <nlohmann/json.hpp>
 
 #include <wx/gdicmn.h>
@@ -9,7 +10,6 @@
 #include <functional>
 #include <mutex>
 #include <optional>
-#include <regex>
 #include <set>
 #include <string>
 #include <utility>
@@ -23,14 +23,14 @@ namespace Slic3r { namespace GUI { namespace Mcp {
 // A pre-registered answer for modal dialogs whose title or message matches `pattern`.
 struct AutoAnswerRule
 {
-    std::string pattern; // ECMAScript regex, case-insensitive (rule_matches())
-    std::string button;  // yes|no|ok|cancel|close|apply|<button label>|<numeric id>
-    std::regex  compiled;
-    int         uses = 0; // how often it answered a dialog
+    std::string  pattern; // ECMAScript regex, case-insensitive (rule_matches())
+    std::string  button;  // yes|no|ok|cancel|close|apply|<button label>|<numeric id>
+    boost::regex compiled;
+    int          uses = 0; // how often it answered a dialog
     // An absolute UTF-8 path a matching file or folder picker returns as if a person had chosen it. A rule with
     // a path answers pickers only, and only as they open (ModalTracker::Enter()).
-    std::string path;
-    bool        overwrite = false; // a save picker may return an existing file
+    std::string  path;
+    bool         overwrite = false; // a save picker may return an existing file
 };
 
 // Builds a rule, compiling its pattern. Throws ToolFailure on an invalid pattern, a relative path, or a path
@@ -39,7 +39,8 @@ AutoAnswerRule make_rule(const std::string& pattern, const std::string& button, 
 
 // Whether the rule's pattern is found in "title\nmessage" or in "title\ntext", where `text` is the
 // dialog's own text (describe_dialog()), or in the title alone for a dialog with no text (a web
-// dialog), so ^Title$ matches it. A rule written against a dialog's wording finds it in its text,
+// dialog), so ^Title$ matches it. ^ and $ match only at the ends of the searched text, not at its
+// line breaks. A rule written against a dialog's wording finds it in its text,
 // however its controls read in its message.
 bool rule_matches(const AutoAnswerRule& rule, const std::string& title, const std::string& message, const std::string& text);
 

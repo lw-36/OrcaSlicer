@@ -12,8 +12,8 @@ namespace Slic3r {
 // The standard fixes what std::mt19937 and std::mt19937_64 return for a seed, but not how a distribution or
 // std::shuffle turns those numbers into a result: libstdc++, libc++ and MSVC's library each use their own
 // algorithm. A seeded draw in the slicing path therefore gave different G-code on Linux, macOS and Windows.
-// These functions follow the algorithms of MSVC's library, so Windows keeps its results. random_below also gives
-// libstdc++'s results, but the shuffle, sample and real-number draws do not.
+// These functions follow the algorithms of MSVC's library, for shuffles and samples those it has since 14.51.
+// random_below also gives libstdc++'s results, but the shuffle, sample and real-number draws do not.
 namespace portable {
 
 namespace detail {

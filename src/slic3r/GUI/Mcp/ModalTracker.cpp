@@ -15,6 +15,7 @@
 #include <boost/filesystem/operations.hpp>
 #include <boost/filesystem/path.hpp>
 #include <boost/log/trivial.hpp>
+#include <boost/regex.hpp>
 #include <boost/system/error_code.hpp>
 
 #include <wx/bookctrl.h>
@@ -48,7 +49,6 @@
 #include <functional>
 #include <mutex>
 #include <optional>
-#include <regex>
 #include <string>
 #include <tuple>
 #include <typeinfo>
@@ -869,8 +869,8 @@ AutoAnswerRule make_rule(const std::string& pattern, const std::string& button, 
     rule.path      = path;
     rule.overwrite = overwrite;
     try {
-        rule.compiled = std::regex(pattern, std::regex::ECMAScript | std::regex::icase);
-    } catch (const std::regex_error& e) {
+        rule.compiled = boost::regex(pattern, boost::regex::ECMAScript | boost::regex::icase);
+    } catch (const boost::regex_error& e) {
         throw ToolFailure("Invalid pattern \"" + pattern + "\": " + e.what());
     }
     // A relative path would resolve against the GUI's working directory. Whether the path suits the picker
@@ -884,8 +884,11 @@ AutoAnswerRule make_rule(const std::string& pattern, const std::string& button, 
 
 bool rule_matches(const AutoAnswerRule& rule, const std::string& title, const std::string& message, const std::string& text)
 {
-    return std::regex_search(title + "\n" + message, rule.compiled) || std::regex_search(title + "\n" + text, rule.compiled) ||
-           (text.empty() && std::regex_search(title, rule.compiled));
+    // Not std::regex: in MSVC's library before 14.50, its ^ and $ also match at line breaks.
+    const auto found_in = [&rule](const std::string& searched) {
+        return boost::regex_search(searched, rule.compiled, boost::match_default | boost::match_single_line);
+    };
+    return found_in(title + "\n" + message) || found_in(title + "\n" + text) || (text.empty() && found_in(title));
 }
 
 int native_dialog_button(wxDialog* dialog, const std::string& button)

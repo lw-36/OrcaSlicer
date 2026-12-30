@@ -570,7 +570,9 @@ TEST_CASE("The loops of a bridge print in order, each beside the one before it",
     for_each_extrusion_path(roof->fills, [&](const ExtrusionPath &path) {
         if (path.role() != erBridgeInfill)
             return;
-        for (const Point &point : path.polyline.to_polyline().points)
+        // A named copy: MSVC 14.42 destroys a temporary in a range-for over a member it inherits.
+        const Polyline polyline = path.polyline.to_polyline();
+        for (const Point &point : polyline.points)
             distances.emplace_back(unscale<double>((point - center).cwiseAbs().maxCoeff()));
         volume += path.mm3_per_mm * unscale<double>(path.length());
         CHECK_THAT(path.height, Catch::Matchers::WithinAbs(flow.height(), 0.001));

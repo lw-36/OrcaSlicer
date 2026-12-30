@@ -4137,7 +4137,9 @@ std::string layer_extrusions(const PrintObject &object)
         for (const LayerRegion *layerm : layer->regions())
             for (const ExtrusionEntityCollection *extrusions : { &layerm->perimeters, &layerm->fills })
                 for (const ExtrusionEntity *extrusion : extrusions->flatten().entities) {
-                    for (const Point &point : extrusion->as_polyline().points)
+                    // A named copy: MSVC 14.42 destroys a temporary in a range-for over a member it inherits.
+                    const Slic3r::Polyline polyline = extrusion->as_polyline();
+                    for (const Point &point : polyline.points)
                         out << point.x() << ',' << point.y() << ' ';
                     out << '\n';
                 }

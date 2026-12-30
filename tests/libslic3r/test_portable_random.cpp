@@ -120,9 +120,10 @@ TEST_CASE("A random index equals the standard library's where it uses the same a
 #endif
 }
 
-TEST_CASE("A shuffle, a sample and a random number equal MSVC's library", "[PortableRandom]")
+TEST_CASE("A shuffle and a sample equal MSVC's library", "[PortableRandom]")
 {
-#if defined(_MSVC_STL_VERSION)
+    // Before 14.51 it drew the indices of shuffles and samples by another algorithm.
+#if defined(_MSVC_STL_UPDATE) && _MSVC_STL_UPDATE >= 202604L
     const size_t size = GENERATE(0, 1, 2, 9, 1000);
     CAPTURE(size);
     std::vector<int> values(size), reference(size);
@@ -140,6 +141,16 @@ TEST_CASE("A shuffle, a sample and a random number equal MSVC's library", "[Port
     portable::sample(values.begin(), values.end(), std::back_inserter(picked), 3, engine32);
     std::sample(reference.begin(), reference.end(), std::back_inserter(reference_picked), 3, reference32);
     CHECK(picked == reference_picked);
+#else
+    SKIP("Only MSVC's library since 14.51 is the reference for shuffles and samples");
+#endif
+}
+
+TEST_CASE("A random number equals MSVC's library", "[PortableRandom]")
+{
+#if defined(_MSVC_STL_VERSION)
+    std::mt19937    engine32(11), reference32(11);
+    std::mt19937_64 engine64(11), reference64(11);
     for (int i = 0; i < 200; ++i) {
         CHECK(portable::random_between(engine64, -2147483647 - 1, 2147483647) == std::uniform_int_distribution<int>(-2147483647 - 1, 2147483647)(reference64));
         CHECK(portable::random_between(engine32, -2147483647 - 1, 2147483647) == std::uniform_int_distribution<int>(-2147483647 - 1, 2147483647)(reference32));
@@ -147,6 +158,6 @@ TEST_CASE("A shuffle, a sample and a random number equal MSVC's library", "[Port
         CHECK(bits_of(portable::random_unit(engine32)) == bits_of(std::uniform_real_distribution<double>()(reference32)));
     }
 #else
-    SKIP("Only MSVC's library is the reference for shuffles, samples and real numbers");
+    SKIP("Only MSVC's library is the reference for real numbers and the whole int range");
 #endif
 }
