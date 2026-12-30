@@ -10,6 +10,7 @@
 #include "BeltTransform.hpp"
 #include "FilamentMixer.hpp"
 #include "MachineTopology.hpp"
+#include "PlaceholderParser.hpp"
 #include "Slicing.hpp"
 #include "libslic3r.h"
 #include "PrintConfig.hpp"
@@ -343,6 +344,16 @@ static t_config_option_keys print_config_diffs(
     }
 
     return print_diff;
+}
+
+// Give custom G-code the retraction values with the filament overrides resolved, as config holds them. Needed after
+// each PlaceholderParser::clear_config(), which leaves only the printer's own values of full_config visible.
+// See "Placeholders do not respect filament overrides." GH issue #3649
+static void set_resolved_filament_overrides(PlaceholderParser &parser, const PrintConfig &config, const DynamicPrintConfig &full_config)
+{
+    for (const t_config_option_key &opt_key : print_config_def.extruder_retract_keys())
+        if (const ConfigOption *opt = config.option(opt_key); opt != nullptr && full_config.has("filament_" + opt_key))
+            parser.set(opt_key, opt->clone());
 }
 
 // Prepare for storing of the full print config into new_full_config to be exported into the G-code and to be used by the PlaceholderParser.
@@ -1758,15 +1769,14 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
 		m_placeholder_parser.set("print_preset",              new_full_config.option("print_settings_id")->clone());
 		m_placeholder_parser.set("filament_preset",           new_full_config.option("filament_settings_id")->clone());
 		m_placeholder_parser.set("printer_preset",            new_full_config.option("printer_settings_id")->clone());
-		// We want the filament overrides to be applied over their respective extruder parameters by the PlaceholderParser.
-		// see "Placeholders do not respect filament overrides." GH issue #3649
-		m_placeholder_parser.apply_config(filament_overrides);
 	    // It is also safe to change m_config now after this->invalidate_state_by_config_options() call.
 	    m_config.apply_only(new_full_config, print_diff, true);
 	    //FIXME use move semantics once ConfigBase supports it.
         // Some filament_overrides may contain values different from new_full_config, but equal to m_config.
         // As long as these config options don't reallocate memory when copying, we are safe overriding a value, which is in use by a worker thread.
 	    m_config.apply(filament_overrides);
+	    // Not filament_overrides: it lacks the values that did not change since the last apply().
+	    set_resolved_filament_overrides(m_placeholder_parser, m_config, new_full_config);
 	    // Handle changes to object config defaults
 	    m_default_object_config.apply_only(new_full_config, object_diff, true);
 	    // Handle changes to regions config defaults
@@ -2365,8 +2375,7 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
             m_placeholder_parser.set("print_preset",              new_full_config.option("print_settings_id")->clone());
             m_placeholder_parser.set("filament_preset",           new_full_config.option("filament_settings_id")->clone());
             m_placeholder_parser.set("printer_preset",            new_full_config.option("printer_settings_id")->clone());
-
-            //m_placeholder_parser.apply_config(filament_overrides);
+            set_resolved_filament_overrides(m_placeholder_parser, m_config, new_full_config);
         }
         // It is also safe to change m_config now after this->invalidate_state_by_config_options() call.
         m_config.apply_only(new_full_config, new_changed_keys, true);

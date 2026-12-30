@@ -1192,6 +1192,46 @@ TEST_CASE("Custom G-code placeholders are substituted", "[Print]")
     CHECK(per_layer.find(";Layer:200 (0.1 mm) max 20\n") != std::string::npos);
 }
 
+// The change is one that leaves the retraction alone, as when a sliced plate is edited and sliced again.
+TEST_CASE("Custom G-code keeps the filament's retraction values after another setting changes", "[Print][Regression]")
+{
+    DynamicPrintConfig config = multifilament_config(2, {
+        { "z_hop",                     "1.5" },
+        { "filament_z_hop",            "0.8,0.6" },
+        { "retraction_speed",          "40" },
+        { "filament_retraction_speed", "25,nil" },
+        { "enable_prime_tower",        1 },
+        // init_print sets this in its own copy; the same here keeps it out of the changes below.
+        { "gcode_comments",            1 },
+    });
+    Print print;
+    Model model;
+    init_print({ cube(20), cube(20) }, print, model, config);
+
+    const auto retraction = [&print]() {
+        return print.placeholder_parser().process("{z_hop[0]} {z_hop[1]} {retraction_speed[0]} {retraction_speed[1]}");
+    };
+    REQUIRE(retraction() == "0.8 0.6 25 40");
+    REQUIRE_FALSE(print.config().enable_prime_tower.value);
+
+    SECTION("a printer setting") {
+        config.set_deserialize_strict("machine_start_gcode", "; changed");
+        print.apply(model, config);
+        CHECK(retraction() == "0.8 0.6 25 40");
+    }
+    SECTION("one of the filament's values") {
+        config.set_deserialize_strict("filament_z_hop", "0.4,0.6");
+        print.apply(model, config);
+        CHECK(retraction() == "0.4 0.6 25 40");
+    }
+    SECTION("the filament of an object, which enables the prime tower") {
+        model.objects.back()->config.set("extruder", 2);
+        print.apply(model, config);
+        REQUIRE(print.config().enable_prime_tower.value);
+        CHECK(retraction() == "0.8 0.6 25 40");
+    }
+}
+
 // A finished export is reused, so a renamed plate needs the export step invalidated.
 TEST_CASE("Plate name reaches the G-code once G-code export is invalidated", "[Print]")
 {
