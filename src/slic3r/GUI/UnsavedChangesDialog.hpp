@@ -13,6 +13,7 @@
 #include <wx/dataview.h>
 #include <climits>
 #include <map>
+#include <optional>
 #include <tuple>
 #include <vector>
 #include <wx/event.h>
@@ -33,6 +34,7 @@
 
 class ScalableButton;
 class wxStaticText;
+class wxTextCtrl;
 class CheckBox;
 
 namespace Slic3r {
@@ -128,6 +130,8 @@ public:
 
     void Append(std::unique_ptr<ModelNode> child)   { m_children.emplace_back(std::move(child)); }
 
+    void SetNewValue(const wxString& new_value);
+
     void UpdateEnabling();
     void UpdateIcons();
 };
@@ -179,6 +183,8 @@ public:
     wxDataViewItem  AddOption(Preset::Type type, wxString category_name, wxString group_name, wxString option_name,
                               wxString old_value, wxString new_value, const std::string category_icon_name);
 
+    // Shows new_value as the option's right value and checks the option.
+    void            SetNewValue(const wxDataViewItem& item, const wxString& new_value);
     void            UpdateItemEnabling(wxDataViewItem item);
     bool            IsEnabledItem(const wxDataViewItem& item);
 
@@ -221,6 +227,9 @@ class DiffViewCtrl : public wxDataViewCtrl
         wxString        new_val;
         Preset::Type    type;
         bool            is_long{ false };
+        bool            is_editable_text{ false };
+        // The right value as edited in the full compare dialog, to transfer in place of the left one.
+        std::optional<wxString> edited_val;
     };
 
     // tree items related to the options
@@ -249,6 +258,8 @@ public:
 
     std::vector<std::string> options(Preset::Type type, bool selected);
     std::vector<std::string> selected_options();
+    // Edited values of the selected options, by opt_key including the "#index" of a vector's entry.
+    std::map<std::string, std::string> edited_values(Preset::Type type) const;
 };
 
 // Discard and Cancel buttons are always but next buttons are optional
@@ -440,8 +451,16 @@ class FullCompareDialog : public wxDialog
 {
 public:
     FullCompareDialog(const wxString& option_name, const wxString& old_value, const wxString& new_value,
-                      const wxString& old_value_header, const wxString& new_value_header);
+                      const wxString& old_value_header, const wxString& new_value_header, bool new_value_editable = false);
     ~FullCompareDialog() override = default;
+
+    wxString get_new_value() const;
+    bool     is_new_value_changed() const { return get_new_value() != m_shown_new_value; }
+
+private:
+    wxTextCtrl* m_new_value_ctrl{ nullptr };
+    // The control may normalize line ends, so an edit is detected against the text it first showed.
+    wxString    m_shown_new_value;
 };
 
 
@@ -503,6 +522,7 @@ public:
     std::string get_right_preset_name(Preset::Type type);
 
     std::vector<std::string> get_selected_options(Preset::Type type) const { return m_tree->options(type, true); }
+    std::map<std::string, std::string> get_edited_values(Preset::Type type) const { return m_tree->edited_values(type); }
 
     std::array<Preset::Type, 3>         types_list() const;
 

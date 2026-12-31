@@ -18,6 +18,7 @@
 #include "slic3r/GUI/I18N.hpp"
 #include "slic3r/GUI/Gizmos/GLGizmoBase.hpp"
 #include <memory>
+#include <optional>
 #include "slic3r/GUI/GUI_Utils.hpp"
 #include "slic3r/GUI/Widgets/Label.hpp"
 #include "slic3r/GUI/Widgets/StateColor.hpp"
@@ -218,6 +219,12 @@ ModelNode::ModelNode(ModelNode* parent, const wxString& text, const wxString& ol
     UpdateIcons();
 }
 
+void ModelNode::SetNewValue(const wxString& new_value)
+{
+    m_new_value = new_value;
+    color_string(m_new_value, orange);
+}
+
 void ModelNode::UpdateEnabling()
 {
     auto change_text_color = [](wxString& str, const std::string& clr_from, const std::string& clr_to)
@@ -377,6 +384,16 @@ static void update_parents(ModelNode* node)
         parent->UpdateEnabling();
         update_parents(parent);
     }
+}
+
+void DiffModel::SetNewValue(const wxDataViewItem& item, const wxString& new_value)
+{
+    assert(item.IsOk());
+    ModelNode* node = static_cast<ModelNode*>(item.GetID());
+    node->SetNewValue(new_value);
+    node->Toggle(true);
+    UpdateItemEnabling(item);
+    ItemChanged(item);
 }
 
 void DiffModel::UpdateItemEnabling(wxDataViewItem item)
@@ -715,6 +732,14 @@ void DiffViewCtrl::Rescale(int em /*= 0*/)
 }
 
 
+// Custom G-codes, notes and post-processing scripts: texts of which a part can be worth transferring.
+static bool is_editable_text(const std::string& opt_key)
+{
+    static const std::set<std::string> other_texts = { "notes", "printer_notes", "filament_notes", "post_process" };
+    const std::string pure_key = get_pure_opt_key(opt_key);
+    return other_texts.count(pure_key) > 0 || custom_gcode_specific_placeholders().count(pure_key) > 0;
+}
+
 void DiffViewCtrl::Append(  const std::string& opt_key, Preset::Type type,
                             wxString category_name, wxString group_name, wxString option_name,
                             wxString old_value, wxString new_value, const std::string category_icon_name)
@@ -725,6 +750,7 @@ void DiffViewCtrl::Append(  const std::string& opt_key, Preset::Type type,
     wxString new_val = get_short_string(item_data.new_val);
     if (old_val != item_data.old_val || new_val != item_data.new_val)
         item_data.is_long = true;
+    item_data.is_editable_text = is_editable_text(opt_key);
 
     m_items_map.emplace(model->AddOption(type, category_name, group_name, option_name, old_val, new_val, category_icon_name), item_data);
 
@@ -755,7 +781,10 @@ wxString DiffViewCtrl::get_short_string(wxString full_string)
 
 void DiffViewCtrl::context_menu(wxDataViewEvent& event)
 {
-    if (!m_has_long_strings)
+    // Texts can be edited while the options are selectable for a transfer.
+    const wxDataViewColumn* toggle_column = this->GetColumn(DiffModel::colToggle);
+    const bool can_edit = toggle_column && !toggle_column->IsHidden();
+    if (!m_has_long_strings && !can_edit)
         return;
 
     wxDataViewItem item = event.GetItem();
@@ -772,14 +801,30 @@ void DiffViewCtrl::context_menu(wxDataViewEvent& event)
     }
 
     auto it = m_items_map.find(item);
-    if (it == m_items_map.end() || !it->second.is_long)
+    if (it == m_items_map.end())
+        return;
+
+    const ItemData& data     = it->second;
+    const bool      editable = can_edit && data.is_editable_text;
+    if (!data.is_long && !editable && !data.edited_val)
         return;
 
     size_t column_cnt = this->GetColumnCount();
     const wxString old_value_header = this->GetColumn(column_cnt - 2)->GetTitle();
     const wxString new_value_header = this->GetColumn(column_cnt - 1)->GetTitle();
-    FullCompareDialog(it->second.opt_name, it->second.old_val, it->second.new_val,
-                      old_value_header, new_value_header).ShowModal();
+    FullCompareDialog dlg(data.opt_name, data.old_val, data.edited_val.value_or(data.new_val),
+                          old_value_header, new_value_header, editable);
+    const bool edited = dlg.ShowModal() == wxID_OK && editable && dlg.is_new_value_changed();
+    // The tree may have been refilled while the dialog was open.
+    it = m_items_map.find(item);
+    if (edited && it != m_items_map.end()) {
+        const wxString new_value = dlg.get_new_value();
+        it->second.edited_val    = new_value;
+        // TRN Right value of a compared G-code, note or script that the user edited. %1% is the start of the edited text.
+        model->SetNewValue(item, format_wxstr(_L("Edited: %1%"), get_short_string(new_value)));
+        m_empty_selection = false;
+        Refresh();
+    }
 
 #ifdef __WXOSX__
     wxWindow* parent = this->GetParent();
@@ -833,6 +878,17 @@ std::vector<std::string> DiffViewCtrl::selected_options()
     for (auto item : m_items_map)
         if (model->IsEnabledItem(item.first))
             ret.emplace_back(get_pure_opt_key(item.second.opt_key));
+
+    return ret;
+}
+
+std::map<std::string, std::string> DiffViewCtrl::edited_values(Preset::Type type) const
+{
+    std::map<std::string, std::string> ret;
+
+    for (const auto& [item, data] : m_items_map)
+        if (data.type == type && data.edited_val && model->IsEnabledItem(item))
+            ret.emplace(data.opt_key, into_u8(*data.edited_val));
 
     return ret;
 }
@@ -2054,7 +2110,7 @@ bool UnsavedChangesDialog::check_option_valid()
 //------------------------------------------
 
 FullCompareDialog::FullCompareDialog(const wxString& option_name, const wxString& old_value, const wxString& new_value,
-                                     const wxString& old_value_header, const wxString& new_value_header)
+                                     const wxString& old_value_header, const wxString& new_value_header, bool new_value_editable)
     : wxDialog(nullptr, wxID_ANY, option_name, wxDefaultPosition, wxDefaultSize, wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER)
 {
     SetBackgroundColour(*wxWHITE);
@@ -2099,8 +2155,13 @@ FullCompareDialog::FullCompareDialog(const wxString& option_name, const wxString
     std::set_difference(old_set.begin(), old_set.end(), new_set.begin(), new_set.end(), std::inserter(old_new_diff_set, old_new_diff_set.begin()));
     std::set_difference(new_set.begin(), new_set.end(), old_set.begin(), old_set.end(), std::inserter(new_old_diff_set, new_old_diff_set.begin()));
 
-    auto add_value = [grid_sizer, border, this](wxString label, const std::set<wxString>& diff_set) {
-        wxTextCtrl* text = new wxTextCtrl(this, wxID_ANY, label, wxDefaultPosition, wxSize(400, 400), wxTE_MULTILINE | wxTE_READONLY | wxBORDER_DEFAULT | wxTE_RICH);
+    auto add_value = [grid_sizer, border, this](wxString label, const std::set<wxString>& diff_set, bool editable) {
+        wxTextCtrl* text = new wxTextCtrl(this, wxID_ANY, label, wxDefaultPosition, wxSize(400, 400),
+                                          wxTE_MULTILINE | (editable ? 0 : wxTE_READONLY) | wxBORDER_DEFAULT | wxTE_RICH);
+#ifdef __WXOSX__
+        if (editable)
+            textctrl_set_substitutions(text, /*is_code=*/true);
+#endif
         wxGetApp().UpdateDarkUI(text);
         text->SetStyle(0, label.Len(), wxTextAttr(wxNullColour, wxNullColour, this->GetFont()));
 
@@ -2112,13 +2173,21 @@ FullCompareDialog::FullCompareDialog(const wxString& option_name, const wxString
         }
 
         grid_sizer->Add(text, 1, wxALL | wxEXPAND, border);
+        return text;
     };
-    add_value(old_value, old_new_diff_set);
-    add_value(new_value, new_old_diff_set);
+    add_value(old_value, old_new_diff_set, false);
+    m_new_value_ctrl  = add_value(new_value, new_old_diff_set, new_value_editable);
+    m_shown_new_value = m_new_value_ctrl->GetValue();
 
     sizer->Add(grid_sizer, 1, wxEXPAND);
 
-    auto dlg_btns = new DialogButtons(this, {"OK"});
+    if (new_value_editable) {
+        auto* hint = new wxStaticText(this, wxID_ANY, _L("The right value can be edited, for example to copy single lines from the left.\n"
+                                                         "Transfer then writes the edited text to the right preset."));
+        sizer->Add(hint, 0, wxLEFT | wxRIGHT | wxBOTTOM, border);
+    }
+
+    auto dlg_btns = new DialogButtons(this, new_value_editable ? std::vector<wxString>{"OK", "Cancel"} : std::vector<wxString>{"OK"});
 
     wxBoxSizer* topSizer = new wxBoxSizer(wxVERTICAL);
 
@@ -2129,6 +2198,11 @@ FullCompareDialog::FullCompareDialog(const wxString& option_name, const wxString
     topSizer->SetSizeHints(this);
 
     wxGetApp().UpdateDlgDarkUI(this);
+}
+
+wxString FullCompareDialog::get_new_value() const
+{
+    return m_new_value_ctrl->GetValue();
 }
 
 
@@ -2305,7 +2379,8 @@ void DiffPresetDialog::create_edit_sizer()
 {
     // Add check box for the edit mode
     m_use_for_transfer = new LabeledCheckBox(this, _L("Transfer values from left to right"));
-    m_use_for_transfer->SetToolTip(_L("If enabled, this dialog can be used for transfer selected values from left to right preset."));
+    m_use_for_transfer->SetToolTip(_L("If enabled, this dialog can be used for transfer selected values from left to right preset.") + "\n" +
+                                   _L("Double-click a G-code, notes or post-processing scripts to edit the text to transfer."));
     m_use_for_transfer->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
         bool use = m_use_for_transfer->GetValue();
         m_tree->GetColumn(DiffModel::colToggle)->SetHidden(!use);

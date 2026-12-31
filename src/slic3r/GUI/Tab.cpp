@@ -9153,7 +9153,8 @@ void Tab::compare_preset()
     DiffPresetDialog::ensure()->show(m_type);
 }
 
-void Tab::transfer_options(const std::string &name_from, const std::string &name_to, std::vector<std::string> options)
+void Tab::transfer_options(const std::string &name_from, const std::string &name_to, std::vector<std::string> options,
+                           const std::map<std::string, std::string>& edited_values)
 {
     if (options.empty())
         return;
@@ -9170,7 +9171,14 @@ void Tab::transfer_options(const std::string &name_from, const std::string &name
              static_cast<TabPrinter*>(this)->cache_extruder_cnt(&preset_from->config);
          }
     }
-    cache_config_diff(options, &preset_from->config);
+    DynamicPrintConfig config_from = preset_from->config;
+    for (const auto& [opt_key, value] : edited_values) {
+        const size_t pos = opt_key.find('#');
+        const int    idx = pos == std::string::npos ? 0 : std::atoi(opt_key.c_str() + pos + 1);
+        // Takes the value as its settings field does, e.g. splits the post-processing scripts.
+        change_opt_value(config_from, opt_key.substr(0, pos), value, idx);
+    }
+    cache_config_diff(options, &config_from);
 
     if (name_to != m_presets->get_edited_preset().name )
         select_preset(preset_to->name);

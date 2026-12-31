@@ -483,7 +483,9 @@ public:
 	void		OnKeyDown(wxKeyEvent& event);
 
 	void		compare_preset();
-	void		transfer_options(const std::string&name_from, const std::string&name_to, std::vector<std::string> options);
+	// edited_values: texts to transfer in place of name_from's, by opt_key ("key#index" for an entry of a vector).
+	void		transfer_options(const std::string&name_from, const std::string&name_to, std::vector<std::string> options,
+	                             const std::map<std::string, std::string>& edited_values = {});
 	//BBS: add project embedded preset relate logic
 	// Returns false when the save was cancelled (the unresolved-plugin warning, the temperature
 	// safety check or the save-name dialog), so callers that were about to discard the edited

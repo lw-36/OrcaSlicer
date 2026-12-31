@@ -416,7 +416,8 @@ stored state (see **To settle**). The start is checked: the project's `curr_bed_
   Each `closed_menus` `[]` is of the menus closed since the scenario's start (`menus_left()`): the list keeps the
   app's run's last three, and an earlier test in the same app can leave one there.
 - Editing a parameter table cell: `widget_set_value` sets no table cell, so the GUI tools cannot edit the table.
-- Compare presets' transfer to presets of other types, or of more than one value.
+- Compare presets' transfer to presets of other types, of more than one value, or of an edited text:
+  `test_compare_presets` covers them.
 - What the print button does in the mode picked: `test_files` exports the sliced file through `project_export`. The
   popup of a Bambu Lab printer (Print plate, Send, Export plate sliced file and the rest): only the Klipper printer's
   two items are checked.

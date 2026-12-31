@@ -1071,7 +1071,8 @@ DiffPresetDialog* MainFrame::make_diff_dialog()
     auto transfer = [dialog, get_tab](Preset::Type type) {
         get_tab(type)->transfer_options(dialog->get_left_preset_name(type),
                                         dialog->get_right_preset_name(type),
-                                        dialog->get_selected_options(type));
+                                        dialog->get_selected_options(type),
+                                        dialog->get_edited_values(type));
     };
 
     auto process_options = [dialog](std::function<void(Preset::Type)> process) {

@@ -696,3 +696,68 @@ unsaved edit through the G-code. Every calibration test's parameters, project, o
 compared exactly, and three towers by the values their G-code steps through; the process and printer keys beyond each
 calibration row's list, and the G-code of the other calibration tests, are left out. The lists other tests add to are
 read for its own presets alone.
+
+## `test_compare_presets`
+`test_compare_presets.py` · Python
+
+**Tests:** Editing a text in the Compare presets window before transferring it, so that single lines go from the left
+preset to the right one: a double click on a custom G-code, notes or post-processing scripts row opens both values,
+and with "Transfer values from left to right" on, the right one can be edited; OK shows it in the row and Transfer
+writes the edited text instead of the left preset's. It covers the texts of the three preset types: a process whose
+right preset is not the selected one, and a filament and a printer whose right presets are. The window's own opening,
+its rows and the transfer of an unedited value are in `test_gui_tools`' dialog rows scenario.
+
+**Starts from:** `start(client)` before each scenario. The scenario then saves its presets with `settings_set` and
+`preset_save {overwrite: true}`, so what a run before left under these names does not matter: each is saved from the
+default printer's own preset, selected first with its changes discarded.
+
+**Leaves:** the user processes "MCP Compare Left" and "MCP Compare Right", the filaments "MCP Compare FL" and "MCP
+Compare FR" and the printers "MCP Compare ML" and "MCP Compare MR", the last filament and printer selected; the next
+`start()` selects its own. The window's transfer checkbox on, which the app keeps while it runs.
+
+**Reads:** `row(path)` is the value cells of that option row of the window, joined by ` | `, as `test_gui_tools`'
+`rows()` reads them: a text of more than one line shows its first line and `...`. `setting(type, key)` is the value
+`settings_get` gives, which writes a line break as `\n` and quotes a filament's text. `saved(name, key)` is the key in
+the preset's own file under `config_folder`. `edit(path, text, button)` double-clicks the row, sets the text of the
+right field, the second `wxTextCtrl` of the dialog, and answers with the button.
+
+**Scenario: a process's texts**
+
+"MCP Compare Right" has `notes` `r1\nr2`, `post_process` `r.py` and `process_change_extrusion_role_gcode` `G1 R`;
+"MCP Compare Left" has `l1\nl2\nl3`, `a.py;b.py` and `G1 A\nG1 B\nG1 C`, and is the selected process. `GCODE`, `NOTES`
+and `SCRIPTS` are the three rows.
+
+| # | Step | Checked after |
+|---|---|---|
+| 1 | Compare presets opened, "MCP Compare Right" picked as its right process, the transfer checkbox off | the option rows are `GCODE`, `NOTES` and `SCRIPTS` and no other |
+| 2 | a double click on `GCODE` | the dialog lists an `OK` button and no `Cancel`: it only shows the values; OK closes it |
+| 3 | the transfer checkbox on, `edit(GCODE, "never", Cancel)` | the dialog listed a `Cancel` button; `row(GCODE)` is `G1 A... \| G1 R` |
+| 4 | `edit(GCODE, "G1 R\nG1 B", OK)`, `edit(NOTES, "r1\nr2\nl3", OK)`, `edit(SCRIPTS, "r.py;b.py", OK)` | the rows' right cells are `Edited: G1 R...`, `Edited: r1...` and `Edited: r.py;b.py`, their left cells as before |
+| 5 | a double click on `SCRIPTS` | the dialog holds `r.py;b.py`, the edited text; OK closes it |
+| 6 | Transfer, once it lists as enabled | the window is closed; the selected process is "MCP Compare Right", modified; its three settings are the edited texts; "MCP Compare Left" still has its own notes |
+| 7 | `preset_save` of "MCP Compare Right" | its file holds `notes` `r1\nr2\nl3`, `post_process` `["r.py", "b.py"]`, two scripts, and the G-code `G1 R\nG1 B` |
+
+**Scenario: a filament's and a printer's texts**
+
+The filaments have `filament_notes` `fl1\nfl2` (left) and `fr1` (right) and `filament_start_gcode` `M1\nM2` and `M9`;
+the printers have `printer_notes` `p1\np2` and `q1` and `machine_start_gcode` `S1\nS2` and `T1`. The right ones are
+selected.
+
+| # | Step | Checked after |
+|---|---|---|
+| 8 | Compare presets opened, the four presets picked, the transfer checkbox on | the option rows are the four texts and no other |
+| 9 | each edited to its right text and the left one's second line, then the printer notes row unchecked | the printer notes row reads unchecked, the other three checked |
+| 10 | Transfer, once it lists as enabled | the selected filament and printer are the right ones; the filament's two settings and the machine start G-code are the edited texts; the printer notes are still `q1`: an edited row that is not checked is not transferred |
+| 11 | `preset_save` of both | their files hold the same values |
+
+**Not checked:**
+- Typing or pasting in the dialog: the test sets the field's text through `widget_set_value`, which reaches no
+  keyboard path. The highlighting of the lines that differ, which only a picture shows.
+- The other custom G-codes: every key `custom_gcode_specific_placeholders()` lists takes the same path.
+- An edit is dropped when another preset is picked in the window, or when it is opened again.
+- A printer with several extruders, whose texts have no entry per extruder.
+
+**To settle in review:** the entry and its test were written together, and the test was run on Windows only.
+
+**Strength:** Strong — each edited text is read back from the preset and from its saved file and compared exactly with
+values written out here, and so are the values that must not change.
